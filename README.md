@@ -1,0 +1,280 @@
+# ctrail
+
+English | [日本語](README.ja.md)
+
+Read C/C++ code through gtags, ctags and ripgrep — for bug hunting and impact analysis, by an
+AI agent or by hand. One Go binary: a command line, and the same questions as MCP tools.
+
+```
+$ ctrail callers rx_parse --depth 3
+callers of rx_parse (gtags, depth 3)
+  rx_read  net/rx.c:15  call 17: int n = rx_parse(len);
+    handle  app/main.c:3  call 5: return rx_read(len);
+      main  app/main.c:8  call 10: handle(3);
+    rx_ops  net/rx.c:25  call 25: static struct ops rx_ops = { .read = rx_read };  [pointer table]
+      rx_dispatch  net/rx.c:27  call 29: return rx_ops.read(len);  [via pointer]
+
+$ ctrail impact RX_BUSY
+impact of RX_BUSY (define; net/rx.h:2): 4 function(s) in 3 level(s)
+depth 1: 1
+  rx_parse  net/rx.c:7  uses RX_BUSY at 11
+depth 2: 1
+  rx_read  net/rx.c:15  calls rx_parse at 17
+...
+```
+
+It runs only when called: nothing stays resident, and there is no GUI. Output is short text
+meant to be read first; `--json` gives the full data.
+
+## Install
+
+```sh
+go install github.com/Taka-S-dev/ctrail@latest
+```
+
+It calls these programs, so put them on `PATH`:
+
+| Program | Used for | Without it |
+|---|---|---|
+| [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) | text search, fallbacks | text search does not work |
+| [GNU Global](https://www.gnu.org/software/global/) (`gtags`, `global`) | definitions, callers, references, structure map | slower text-based fallbacks, capped caller lists |
+| [Universal Ctags](https://ctags.io/) (`ctags`) | symbol name search, kinds, struct members and types | no `sym`, `members`, `value` or `hooks`; `typeof` and `targets` cannot follow a member (`a->b`) to its struct; `enum` and definitions come from gtags or text |
+
+On Windows: `scoop install ripgrep global universal-ctags`.
+
+## Use
+
+```sh
+cd path/to/c-project
+ctrail status        # are the indexes there and fresh?
+ctrail index         # build GTAGS and tags (--update to refresh gtags)
+ctrail def ssl3_read_bytes
+ctrail callees ssl3_get_record
+ctrail path main rx_parse
+ctrail impact hand_state
+```
+
+| Command | Answers |
+|---|---|
+| `status` | the root, whether the indexes exist and are fresh, what to do next |
+| `index [--update]` | builds or updates the gtags and ctags indexes |
+| `context NAME\|FILE:LINE` | one function in one answer: signature, comment, body (long ones trimmed), calls, where its pointer calls go, callers, types; a part that was cut or could not be read is marked partial or failed, not shown as empty (JSON `sections`) |
+| `def NAME...` | where each name is defined (gtags → ctags → rg), functions first; `--at FILE:LINE` for what the name means there, `--info` for signature and comment |
+| `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
+| `search PATTERN` | text search (SJIS / EUC-JP decoded), each hit with its enclosing function and `#if` blocks |
+| `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes, `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
+| `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes, `--held` the locks held at each call. For a function-pointer variable (a hook), the calls made through it |
+| `callees NAME\|FILE:LINE[-END]` | what it calls (or a range of lines calls), each with its definition and how sure that is; calls through function pointers come with the functions they can reach |
+| `targets MEMBER\|FILE:LINE` | which functions a call through a function-pointer member or variable can reach |
+| `path FROM TO` | one call path between two functions (`--depth`, default 4, max 10), through function pointers when needed, rated by its weakest hop; `--all` for several different paths (`--max`, default 3, max 10) |
+| `impact NAME\|--diff FILE` | what a change (or a whole unified diff) can reach: users, then their callers, level by level; `--signature` for what a change of a function's signature has to touch (declarations, every call with its argument count, places that store it, function-pointer types that match, macros) |
+| `body NAME\|FILE:LINE` | the whole function around a name or one line, or only some of its switch cases (`--at`) |
+| `locks NAME\|FILE:LINE` | the locks a function takes and releases, the locks held at each call, returns that leave a lock held and releases of a lock not taken on that path |
+| `exits NAME\|FILE:LINE` | every `return` and `goto` with its condition, the cleanup under each label, and acquires (malloc, get, open, lock, ...) a path may return without releasing; `--pair ACQ:REL` adds pairs |
+| `raises NAME\|FILE:LINE` | the error and abort sites reachable through its callees (`--depth`, default 2), by level (PANIC, BUG, abort, FATAL, ERROR, WARN, assert, ...), each with its call chain |
+| `hooks [DIR\|FILE]` | the global and static function-pointer variables declared there, with every call through them and every place they are set or saved |
+| `symbols FILE` | the functions in a file with their line ranges, then its structs, typedefs, macros, globals and prototypes |
+| `read FILE[:START[-END]]` | lines of a file, decoded |
+| `logsite "TEXT"` | from a pasted log line, error message or format string to the source lines that print it, best first |
+| `ifdef FILE:LINE` | the `#if` blocks around a line; with a build profile, whether each one is on, off or not decided |
+| `states VAR` | a state variable as a transition table (`--type T` for one struct's member) |
+| `members TYPE` | the members of a struct or union in declaration order, typedefs followed, with their `#if`, bit widths and array sizes; `--layout` estimates each member's offset and size (`--abi lp64\|ilp32\|llp64`) |
+| `typeof FILE:LINE EXPR` | the struct type of `s->method` (or any variable or member chain) at a line |
+| `macro NAME...` | the integer value of `#define`s, with the macros it went through; a function-like macro shows its parameters and body |
+| `expand EXPR\|FILE:LINE` | an expression or the statement at a line with its macros expanded the way the preprocessor does (`--steps` for each step, `--use NAME=FILE[:LINE]` to pick one of several `#define`s); also `macro --expand` |
+| `enum TYPE\|MEMBER` | the members of an enum with their values, `#if` conditions and comments |
+| `value N` | which enum members and `#define`s equal N (`--prefix TLS_ST_` for one family) |
+| `includes FILE` / `includers FILE` | what a file `#include`s / what includes it, up to the source files a header change reaches (`includers --depth` up to 30) |
+| `unused [DIR\|FILE]` | static functions nothing in their own file uses (dead code, forgotten handlers); `--global` for non-static functions nothing in the tree uses |
+| `cycles [DIR\|FILE]` | recursion (functions calling themselves or each other) with the call lines; `--includes` for `#include` cycles |
+| `hubs [DIR\|FILE]` | the functions with the most callers and callees; `--headers` for the headers most source files include |
+| `structure [DIR]` | which parts of the tree reference which (`--build` first); `--depth N` folds the whole-tree map at a fixed directory depth, `DIR --files` lists the files inside DIR one by one, `--from A --to B` lists the symbols that make up one `A>B` edge with where each is defined and which files use it |
+| `mcp` | the same questions as MCP tools over stdio |
+
+Rows in the lists say when a call runs (`[when case X; if !err]`), which `#if` it sits under
+(and whether that is likely compiled in or out, when the flag is defined nowhere in the tree;
+with a build profile, what the profile decides instead),
+and, for a name defined in several files, which definition a call reaches. `NAME@FILE` picks
+one of several same-named static functions.
+
+A command that could not search (cancelled, timed out, an invalid regex, ripgrep failing)
+fails with exit code 1 and the reason, including ripgrep's error output (up to 4 KB); an empty
+answer always means nothing was found. A list cut by a limit says so (JSON `truncated`).
+
+### C++ qualified names
+
+`ns::foo`, `Class::method` and `::foo` work in `def`, `body`, `callees`, `callers` and
+`context`: definitions are picked by the class, namespace or struct ctags records for them
+(`def --json` rows carry it as `scope`), and `NAME@FILE` still applies. `callers` leaves out
+calls written with another scope and counts them in the hint; unqualified calls stay.
+`refs` searches only the last name and says the scope is not checked. Member calls such as
+`w.draw()` are not found as callers of `Widget::draw`, `callees` may take `ns::foo(1)` for a
+global `foo`, and overloads, templates, operators and destructors are not told apart.
+
+### Build profile
+
+By default `#if` conditions are only shown. Tell it what your build defines and it evaluates
+them:
+
+```sh
+ctrail callers ext4_sync_fs --config .config            # a Linux .config
+ctrail refs MaxBackends --config src/include/pg_config.h # a header of #define lines
+ctrail path main foo --define USE_SSL --undef WIN32 --only-built
+```
+
+`--define NAME[=VALUE]` and `--undef NAME` can be repeated; `--config FILE` reads a Linux
+`.config` (`y`, `m` as `CONFIG_X_MODULE`, `is not set`, strings and numbers) or a header of
+`#define` lines (`autoconf.h`, `pg_config.h`, including `/* #undef X */`). A default goes in
+`.ctrail/config.json` as `{"profile": {"config": [...], "define": [...], "undef": [...]}}`;
+`--no-profile` ignores it.
+
+Each row then says "built by the profile", "compiled out by the profile" or "profile does not
+decide" (JSON `built`: `yes`, `no` or `unknown`). Names the profile does not give stay
+unknown; nothing unknown is taken as false. It is used by `callers`, `callees`, `path`
+(`--all` too), `impact` (`--diff` too), `refs`, `ifdef`, `expand`, `raises`, `exits` and
+`hooks`. `--only-built` drops compiled-out rows from `callers`, `callees`, `path`, `impact`
+and `refs`, and says how many it left out; `path` never takes a compiled-out call. `expand`
+uses the profile to choose among several `#define`s; `raises`, `exits` and `hooks` only mark
+their rows. MCP inputs: `defines`, `undefs`, `config`, `only_built`, `no_profile`.
+
+`callers`, `callees`, `path`, `impact`, `states`, `includes` and `includers` (and `cycles`)
+print a graph with `--format dot` or `--format mermaid` (MCP `format`) instead of text.
+`path F F` looks for a way from F back to itself, so it answers whether F is recursive.
+
+With `--json`, an object answer gets a `warnings` field while the index is stale (array
+answers keep their shape; the warning still goes to stderr), and a DOT or Mermaid graph ends
+with the warning as a `//` or `%%` comment line. `--max-chars` is 0 (no limit) or at least
+300; smaller values are refused.
+
+The root is the current folder or the nearest one above it with `GTAGS`, `tags` or `.ctrail`;
+only if there is none, the nearest with `.git`. Pass `--root DIR` (or set `CTRAIL_ROOT`) to
+choose. Paths in the output are relative to it, and
+relative paths you pass are read from it. Paths that differ only in case are the same file on
+Windows and macOS, and different files on Linux.
+
+## With an AI agent
+
+As a command: agents with a shell can call `ctrail` directly. [skills/ctrail/SKILL.md](skills/ctrail/SKILL.md)
+tells an agent which command answers which question and how far to trust each answer; copy it
+into your agent's skills folder.
+
+As an MCP server, for example in Claude Code:
+
+```sh
+claude mcp add ctrail -- ctrail mcp
+```
+
+or in any client's MCP settings:
+
+```json
+{ "mcpServers": { "ctrail": { "command": "ctrail", "args": ["mcp"] } } }
+```
+
+The server finds the root from the folder it starts in (or `--root`). Its tools have the
+command names, except that `impact --diff` is `impact_diff`. Text answers are cut at 24,000
+characters, keeping the hint lines (`max_chars` changes it: at least 300, and the index
+warning counts toward it; `json: true` returns the full data). A search that could not run
+comes back as a tool error, not as an empty answer.
+
+## What it can and cannot see
+
+- Calls are found by name in the source, without compiling it. Calls through function
+  pointers are followed where the functions are put into a member or a pointer variable by
+  name or by position in a table of a known type, and through local pointers; calls through wrapper macros are
+  followed two levels deep. A pointer copied from another variable, a table built at run
+  time and calls made by token pasting are not seen.
+- Linkage decides which of several same-named functions a call reaches: a static one only
+  from its own file. When several external definitions exist, the choice is a guess and is
+  marked with `?`. A static function is seen as static even when `static` sits lines above
+  its name (attributes, a return-type line, comments). One defined in a header is the sure
+  target only when the caller's file is seen to include that header; otherwise it is a
+  candidate. Only a sure include counts: one inside a branch known to be false (`#if 0`, or
+  false under the profile) does not count at all, and one under a condition that is not known,
+  one resolved by guess among same-named headers, or a chain of includes that could not all be
+  followed leaves the static a candidate, with the reason. `includes` still lists every
+  `#include` whatever its condition. `callees` applies the same rule: a single definition that is static in another
+  file, or static in a header the caller is not seen to include, is `low` and not followed
+  (`not visible`, with the reason), however few candidates there are.
+- `path` rates each hop by how well the next definition is pinned down, not by whether the
+  call runs: a path is a chain in the code, not proof that it executes. `low` also covers a
+  function-pointer hop joined by member name when the holder's type is unknown, and two calls
+  on one path under `#if X` and `#if !X`.
+- C/C++ files are told by extension, the same for every command: sources `.c .cc .cpp .cxx
+  .c++`, headers `.h .hh .hpp .hxx .h++` (case ignored), and `.inc .inl .ipp .tcc` fragments,
+  which are read for `#include` but not counted when judging whether the index is stale.
+- `includes` and `includers` resolve a header name that matches several files in the tree to
+  the nearest one; the build's `-I` order may pick another, so those links are listed as
+  guessed (JSON `guessed`, with the candidates not chosen in `others`). An `#include` inside
+  a `/* */` comment is not read.
+- `impact --diff` reads deleted and renamed files (git and svn diffs): the functions, macros
+  and types in a deleted file are searched by name in the rest of the tree, and the hint says
+  the deleted bodies themselves are no longer there to read (JSON `deleted`, `renamed`).
+- `#if` conditions are reported, and evaluated only against a build profile you give. The
+  evaluation reads the file's own `#define`/`#undef`, `#elif`/`#else` chains and
+  `IS_ENABLED()` and friends, but not `#define`s in other headers, and Kconfig `select` and
+  `depends on` are not followed: what the profile does not say stays unknown.
+- `locks` and `exits` read one function's text in order, path by path, without compiling
+  it; they are heuristics and say so in the output. `locks` matches locks by the text of their
+  argument (no aliasing), sees a lock taken inside a callee only when the callee's name looks
+  like a lock call, walks loops once and reads only the first branch of an `#if`. `exits` can
+  miss paths that jump backward. `raises` looks for error calls in the callees it reaches by
+  name (up to 200 functions or 20 seconds); it does not walk through function pointers or into
+  the error machinery itself (`errstart`, `ERR_new`).
+- `members --layout` is an estimate from natural alignment (SysV bitfields; MS ones for
+  `llp64`), with `packed` and `aligned(N)` read but not `#pragma pack`, and the first branch
+  of each `#if` assumed. It stops at the first member whose size it cannot tell and says why.
+- `expand` expands with the `#define`s in the tree; when a macro has several, it lists them
+  with their `#if` and marks the one it used: the one the profile keeps, else one in the same
+  file, else one whose `#if` is not likely off. That choice is a guess without a profile;
+  `--use` overrides it. Macros with no `#define` in the tree (`INT_MAX` from the system
+  headers) stay as they are.
+- `unused --global` needs the gtags index. Entry points, exported names and names listed in
+  `.def`/`.map`/export files are left out with counts; names used from assembler, linker
+  scripts, `##` pasting or strings are listed as "maybe".
+- `hooks` sees only what is in the tree: a plugin that sets a hook from outside is not seen.
+- `logsite` matches the fixed parts of a log text against the format strings in the source;
+  it does not run the program. When many places print the same text, it says so and asks
+  for more of the log.
+- `enum` and `value` need the ctags index. ctags stores no value for a `#define`, so without
+  `--prefix`, `value` matches only `#define`s written as a plain number.
+- ctags and gtags index a function whose return type is a type-making macro
+  (`STACK_OF(X509) *f(void)`) under the macro's name. `def STACK_OF` still answers with the
+  `#define`, and `f` is found through the ctags index; with only gtags, `f` is not found.
+- An index older than the sources can point at old line numbers and miss code added since.
+  `def` and the caller and reference lists match index lines against the current files
+  and move them when the line is found again (`healed`), and answers that rely on the
+  index end with a warning while it is stale, naming the gtags or the ctags index (`status`
+  reports `freshness` for each: fresh, stale or unknown). When the line no longer holds the
+  function, `body`, `context` and `callees` look it up again by name in its file, and fail
+  with a request to update the index rather than read another function. Code added after
+  indexing still needs `ctrail index --update`.
+- Answers follow an index rebuilt by another process within about a second, and a rebuild
+  by `ctrail index` at once. A file whose size changed under the same modification time
+  is read again.
+
+## Files it writes
+
+- `GTAGS`, `GRTAGS`, `GPATH` and `tags` at the root, when you run `index`.
+- `.ctrail/` at the root for derived caches (macro names, the structure map). It contains
+  a `.gitignore` of `*`, so git ignores it. Delete it at any time.
+- `ctrail/` in your user cache folder (`%LocalAppData%` on Windows, `~/Library/Caches` on
+  macOS, `~/.cache` on Linux): how gtags can be started on this machine (directly, through a
+  file, or through bash) and, per root, whether the indexes were fresh when last checked
+  (`stale-*.json`). Nothing in it is needed; delete it at any time.
+- `.ctrail/config.json` (optional, yours to write) excludes paths from every question:
+  `{"exclude": ["third_party/", "build/"]}`, in `.gitignore` syntax. The same file can hold
+  a default build `"profile"` and extra lock functions for `locks` under `"locks"`
+  (`[{"func": "my_lock", "op": "acquire"}, {"func": "my_unlock", "op": "release"}]`).
+  If the file cannot be read or is not valid JSON, the command and the MCP server stop with
+  an error instead of answering without the exclusions.
+
+Index entries that point outside the root, to a network or device path, or out through a
+link are ignored and never opened. It sends nothing over the network.
+
+## Design
+
+How it is built and why: [docs/DESIGN.md](docs/DESIGN.md) (in Japanese).
+
+## License
+
+MIT

@@ -1,0 +1,322 @@
+---
+name: ctrail
+description: Investigate a C/C++ codebase with the ctrail CLI (or its MCP tools) — which source line printed a log message, where a symbol is defined, who calls it, what it calls, how A reaches B, where a call through a function pointer goes, who writes a field, which locks are held, which error paths skip a cleanup, what a change or a whole diff can reach — backed by gtags, ctags and ripgrep. Use it for bug hunting and impact analysis on C/C++ trees instead of grepping and reading whole files.
+---
+
+# ctrail
+
+`ctrail` answers questions about a C/C++ tree from its gtags and ctags indexes, with
+ripgrep as the fallback. Every answer is a `file:line` relative to the root; pass paths back
+exactly as printed. The same questions are MCP tools when it runs as `ctrail mcp`, with
+the command names (`impact --diff` is the `impact_diff` tool).
+
+## Start here
+
+Run `ctrail status` first. It finds the root (the current folder or the nearest above it with
+`GTAGS`, `tags` or `.ctrail`, else the nearest with `.git`; override with `--root DIR`) and says:
+
+- whether the gtags and ctags indexes exist — if not, `ctrail index` builds both;
+- whether the gtags or the ctags index is **stale** (sources newer than the index; JSON
+  `freshness` is `fresh`, `stale` or `unknown` for each). A stale index misses code added
+  after it was built. Run `ctrail index --update`, or say it is stale whenever you report
+  a location.
+
+While an index is stale, every answer that relies on it ends with a `warning:` line naming
+that index (with `--json` also on stderr, and in a `warnings` field when the answer is an
+object). `def` matches index lines against the current files: `healed` means the line moved
+and was found again by its text; `moved?` means it no longer matches and could not be
+placed, so read around it before trusting it. `body`, `context` and `callees` look a moved
+function up again by name in its file, and fail asking for an index update rather than read
+a different function.
+
+To understand one function, start with `context F`: signature and comment, the body (long
+ones keep the head and the lines with calls and returns, and name the left-out ranges), the
+calls worth following, where its calls through function pointers go, its callers with the
+conditions they call it under, and the structs in its signature — in one answer.
+
+When the build matters (code under `#ifdef CONFIG_X`, `USE_SSL`), pass the build's config
+instead of guessing: `--config .config`, `--config include/generated/autoconf.h` or
+`--config src/include/pg_config.h`, or `--define X` / `--undef Y`; or set it once in
+`.ctrail/config.json` as `{"profile": {"config": ["..."]}}`. See "Build profile" below.
+
+## Picking a command
+
+| Question | Command |
+|---|---|
+| Which line printed this log / error text? | `logsite "TEXT"` — paste the line as it is, before any grep |
+| Everything needed to read `F` | `context F` |
+| Where is `F` defined? | `def F` (several at once: `def A B C`; `--info` adds signature and comment) |
+| What does `x` mean on this line? | `def x --at FILE:LINE` (a parameter or local there wins) |
+| I don't know the exact name | `sym 'recipe.*(save\|write)'` (`^` and `$` anchor it) |
+| Who calls `F`? | `callers F` (start at depth 1) |
+| Who passes what to `F`? | `callers F --arg 2` (each call's 2nd argument, counted by value) |
+| What does `F` call? | `callees F` — `*` marks the ones worth following |
+| What does this branch / case call? | `callees FILE:START-END` (also when `F` is defined by a macro) |
+| Where does a call through `s->ops->read(...)` go? | `callees F` already names up to 5 targets per call; `targets FILE:LINE` for all of them, or `targets read --type OPS` |
+| What is stored in this hook variable / who calls through it? | `targets HOOK` / `callers HOOK` |
+| How does `A` reach `B`? | `path A B` — not `callers --depth N`; `path A B --all` for other routes (up to `--max`, default 3) |
+| Who uses / writes / reads this field, global or macro? | `refs NAME` / `refs NAME --assign` / `refs NAME --read`; `--receiver 'MyProc'` for uses through one receiver; `--type T` for the member of one struct (`refs state --assign --type OSSL_STATEM`), `--global` for the variable without same-named members |
+| Which value is set by whom? | `refs NAME --group value,func` (with `--type T` for one struct's member) |
+| What fields does this struct have? | `members TYPE` (declaration order, typedefs followed; `fp` = function pointer) |
+| Offsets / size of a struct, padding | `members TYPE --layout` (`--abi ilp32` or `llp64`); an estimate |
+| What type is `s->method` here? | `typeof FILE:LINE 's->method'` (quote it: `>` is a shell redirect) |
+| What is the value of this flag / constant? | `macro NAME...` |
+| What does this macro-heavy line really say? | `expand FILE:LINE` or `expand 'EXPR'` (`--steps`; the `#define` used is marked when there are several) |
+| What values does this enum have? | `enum TYPE` (or `enum MEMBER` for the enum it belongs to) |
+| The log says `state=7`: which constant is that? | `value 7 --prefix TLS_ST_` |
+| What breaks if I change `X`? | `impact X` (`--type T` for a struct member) |
+| I change the parameters of `F`: what must change with it? | `impact F --signature` (prototypes, every call with its argument count, places that store `F`, matching function-pointer types, macros) |
+| Is any static function dead? | `unused DIR` (a listed function: no use seen; "may be used" rows can still be used; neither proves deleting is safe) |
+| Is any exported function unused in the whole tree? | `unused --global` (needs gtags; check the "maybe" rows) |
+| What can this patch break? | `impact --diff FILE` (a unified diff; `-` reads stdin; git, svn and diff -u all work) |
+| What does a header change reach? | `includers FILE` (counts the source files reached); `includes FILE` the other way |
+| Read one function | `body F` or `body FILE:LINE` (one line: the whole function around it; for a range use `read`) |
+| Read a file in Shift_JIS / EUC-JP | `read FILE:START-END` — your own file reader may garble it silently |
+| Read one case of a huge switch | `body F --at 120,340` |
+| Which locks does `F` take, and is one left held? | `locks F` |
+| Which locks are held when `F` is called (`F` ends in `_locked`)? | `callers F --held` |
+| Does an error path leak memory, a reference or a handle? | `exits F` (`--pair my_get:my_put` for your own pairs) |
+| How can `F` fail? Which errors can it end in? | `raises F` (`--level ERROR,PANIC`; `--depth` up to 5) |
+| Which hooks (function-pointer variables) exist here, and who sets them? | `hooks DIR` |
+| What is in this file? | `symbols FILE` (functions, then structs, typedefs, macros, globals, prototypes) |
+| Where does this text appear? | `search TEXT` — hits carry `[func@line]`; quote `"->next"` (text starting with `->` is an argument; put `--` before other text starting with `-`) |
+| Is this line compiled in? | `ifdef FILE:LINE --config FILE` (each `#if` on, off or undecided, with the names that decide it); without a profile it only reports the guard |
+| A state machine | `states VAR` (`--type T` when the member name is shared, like `state`; a state set through a setter macro such as `SET_STATE(s, X)` is not seen, so check `refs VAR --assign` too) |
+| Where to start reading / what depends on what | `structure`, `structure DIR` (see below) |
+| What does part A use from part B? | `structure --from A --to B`, with the labels of an `A>B` edge |
+| Is F recursive? Any recursion or include cycle here? | `path F F`; `cycles DIR` (direct calls only); `cycles DIR --includes` |
+| Which functions or headers are central here? | `hubs DIR` (fan-in and fan-out); `hubs DIR --headers` |
+| Draw it | add `--format dot` or `--format mermaid` to callers, callees, path, impact, states, includes, includers or cycles |
+
+`NAME@FILE` picks one of several same-named functions (static ones in different files) in
+`callers`, `callees`, `impact`, `path`, `body`, `def` and `context`. Add `--json` to any
+command for the full data; `--max-chars N` cuts a long text answer (0 for no limit, else at
+least 300; the MCP tools cut at 24,000 characters, keeping the hint lines).
+
+## C++ qualified names
+
+`ns::foo`, `Class::method` and `::foo` work in `def`, `body`, `callees`, `callers` and
+`context`, picked by the class, namespace or struct scope in the ctags index (`scope` in
+`def --json`); `NAME@FILE` still combines with them. `callers` drops calls written with
+another scope and counts them in the hint. `refs` searches the last name only and says the
+scope is not checked. Not seen or not told apart: member calls like `w.draw()` as callers of
+`Widget::draw`, `ns::foo(1)` vs a global `foo` in `callees`, overloads, templates, operators
+and destructors.
+
+## The structure map
+
+`structure` folds the gtags index into "which part of the tree uses which" (`from>to:count`).
+The first call needs `structure --build` (seconds on a mid-size tree, about a minute on a
+kernel-size one; ask the user before building on a large tree); later calls answer at once.
+
+Use it for:
+
+- a first look at an unfamiliar tree: `structure` (`--depth N` folds at a fixed directory
+  depth instead of the automatic split)
+- module-level "who depends on X": `structure X` (incoming, internal, outgoing; `--files` lists
+  the files inside X one by one)
+- "what does A use from B": `structure --from A --to B` with the two labels of an `A>B` line,
+  asked the same way as the answer it came from (same focus, `--files`, `--depth`). Each
+  symbol comes with its defining file and the files using it; pass the names to `def` or
+  `callers`. A cut list says how many were left out (`--top` shows more)
+- layering checks: an edge that should not exist (a low layer using a high one)
+
+Do not use it to trace one function: use `callers`, `path` or `body`. It is name-based from
+the gtags index: dependencies through function pointers are not seen, and same-name symbols
+are left out (the answer says how many). MCP: the `structure` tool takes `focus`, `depth`,
+`files`, `from`, `to`, `top` and `build`.
+
+## Reading the rows
+
+Rows in `callers`, `callees`, `refs`, `path` and `impact` carry markers:
+
+- `[when case ST_IDLE; if !err]` — the run-time conditions around that line: enclosing
+  `if`/`else`/loop/`case`, and `!(x)` for an earlier `if (x) return`.
+- `[#if CONFIG_X]` — the preprocessor conditions around it. `(likely compiled out: ...
+  defined nowhere in the tree)` or `(likely compiled in: ...)` when the flag has no
+  `#define`, no `-D` in a build file and no Kconfig entry; a generated header or the build
+  command can still set it, so say "likely". With a build profile the guess is replaced by
+  `built by the profile`, `compiled out by the profile` or `profile does not decide`.
+- `-> FILE` — when a name has several definitions, which one the call reaches (static ones
+  only from their own file). A trailing `?` is a guess by directory: the linker decides.
+- `[pointer table: struct ops .read]` — the function sits in that table; rows under it marked
+  `[calls through .read]` call through the member with a receiver of that type.
+- `[via macro CALL_FOO]` — the call is made by a macro whose body calls the function.
+- `[calls it through parameter #N]` — under a row that passes the function as an argument
+  (`fire(on_event)`, `qsort(..., cmp)`): where the receiving function calls that parameter.
+- `[not walked]` — `callers --depth` stopped walking up (150 functions or 20 s); narrow it.
+- `+N more call(s) in this function` (callers) — the same caller calls it again on these lines.
+- `[as member]` / `[as var]` (refs) — the name is used as a struct member or as a variable.
+  Use `--global` or `--type T` to keep one of them.
+- `through pointers` (callees) — each call through a member or pointer variable with the
+  number of functions it can reach and up to 5 names, found the way `targets` finds them.
+- `via pointer fp` (callees) — called through a local pointer; the functions assigned to it.
+  `set from ...` names the call or member the pointer was filled from.
+  `parameter #N` — called through a parameter: run `callers F --arg N` for what is passed.
+- `path` rates each hop `high`/`medium`/`low` and the path by its weakest hop. `high` means
+  the next definition is pinned down, not that the call runs: a path is a chain in the code,
+  not proof it executes. `low` also marks a pointer hop joined by member name with an unknown
+  holder type, and two calls under `#if X` and `#if !X` on one path. With no path,
+  it lists the calls through function pointers whose targets it could not find (run
+  `targets FILE:LINE` on them), or says it searched every reachable function.
+
+## Bug hunting
+
+When the report has a log or error message, start with `logsite "TEXT"`, not grep: it gives
+the lines that print it, best first, each with its function, the `when` conditions and `#if`.
+Many places tied for the best score mean the same text is printed from several sites: ask for
+the lines logged with it (detail, context) and run `logsite` on those, or narrow with `--dir`.
+
+1. `context F` for the function in the report (or `def` + `body`).
+2. Follow the `*` callees with `context` or `body`; for a call through a function pointer,
+   `targets FILE:LINE` lists the functions that member can hold (`.m = f`, `p->m = f`, and
+   tables filled by position). A target reported as a parameter means "follow the callers of
+   that function", with `callers G --arg N`.
+3. `callers` (depth 1, then again on the caller you care about) to see how it is reached;
+   `path ENTRY F` when you know the entry point. `path` also crosses function pointers when
+   no direct chain exists, and otherwise lists where the direct calls end.
+4. For a bad value: `refs VAR --assign` or `refs VAR --group value,func` finds every write,
+   each with the conditions it runs under. `macro NAME` turns flag names into numbers you can
+   compare with a log, and `value N --prefix P` turns a number from a log back into a name;
+   `callers F --arg N` shows who passes NULL or which lengths.
+5. For a hang or a lock warning, `locks F` and `callers F --held`; for a leak or a missing
+   cleanup on an error path, `exits F`; for "where can this fail", `raises F`.
+6. Read each candidate function once. Group `search` hits by their `[func@line]` first.
+
+## Impact analysis
+
+1. `impact X` (default depth 3), or `impact --diff FILE` for a whole patch. It works for
+   functions, macros, globals, types and struct members: for a non-function it starts from
+   the functions that use it.
+2. Read the levels from the top: depth 1 is what touches `X` directly. Rows carry the `when`
+   and `#if` markers above.
+3. A function in a pointer table is followed through the table's member to the code calling
+   through it. `[called only through pointers]` marks a function with no direct callers.
+4. `entries` are functions nothing calls within reach: public API, callbacks or `main`.
+5. For a header, a macro or a struct layout, `includers FILE` gives the source files that
+   recompile, which bounds what can change even where calls are not visible.
+
+## How far to trust an answer
+
+- **Calls through function pointers** are followed where the functions are put into a member
+  or a pointer variable by name or by position in a table of a known type, and through local
+  pointers. A pointer copied from another variable, or a table built at run time, is not
+  seen. "No callers" still means "no callers seen", not "unused".
+- **Closing the pointer caveat.** It is a default, not a verdict; close it when you can:
+  - a `static` function is callable only from its own file, so that file is the whole search;
+  - an indirect call needs the address taken somewhere (`.op = F`, `ops->op = F`, `&F`), and
+    that is text: if `refs F` accounts for every use (definition, prototypes, the direct
+    calls) with no address taken, a hidden caller has nowhere to come from;
+  - `refs F` and `callers F` agreeing, with neither capped, is independent support.
+  When you did that accounting, say "complete"; when you could not, keep the caveat.
+- **Macros.** Calls through wrapper macros (two levels) are shown when the function has few
+  direct callers; calls generated by token pasting (`##`) are not.
+- **`#if` is evaluated only with a profile.** Without one, code under `#ifdef CONFIG_X` is
+  listed like any other code, with the condition on the row: report the guard. With one,
+  trust `compiled out by the profile` as far as the profile itself: names it does not give
+  stay unknown, `#define`s in other headers are not followed, and Kconfig `select` / `depends
+  on` are not read. `--only-built` drops compiled-out rows and says how many.
+- **`callees` confidence**: `high` — one definition or a clear winner; `medium` — the best of
+  several; `low` — no definition, or same-named candidates spread across the tree. Re-check
+  `low` with `def NAME --file CALLER_FILE`. Being the only candidate is not enough: a
+  definition that is static in another file, or static in a header the caller is not seen to
+  include, is `low`, marked `not visible` with the reason (JSON `why`, `not_visible`) and not
+  followed. The call may reach a function outside the tree. An include proves visibility
+  only when it is sure: under `#if 0` (or a branch the profile makes false) it does not count,
+  and under an unknown condition, through a guessed same-named header, or with includes that
+  could not all be followed, the static stays a candidate (`medium`, with the reason). Pass
+  the build's profile to settle `#ifdef`-guarded includes.
+- **Capped lists** say so ("capped", "truncated", "... N more", "output cut"; JSON
+  `truncated`). A capped list is a sample: narrow with `--dir`, `--filter` or `--assign`
+  (they apply before the cap).
+- **Empty vs failed.** A search that could not run (cancelled, timed out, bad regex, ripgrep
+  error) fails with the reason; an empty answer means nothing was found. `context` marks a
+  part it cut or could not read as `partial` or `failed` (JSON `sections`), so an empty
+  callers list there is "none found" only when that section is `ok`.
+- **Hints.** An empty answer usually comes with a `hint:` line saying why (no index, a
+  macro without a line number, a glob that matched nothing). Read it before concluding.
+- **Static functions in headers.** One is the sure target only when the caller's file is
+  seen to include that header; otherwise it is a candidate, and `path` rates the hop medium
+  with the reason.
+- **Same-named headers.** `includes`/`includers` link a name that matches several headers to
+  the nearest one and list it as guessed (JSON `guessed`, the others in `others`): the
+  build's `-I` order decides.
+- **Which index answered.** Functions and macros come from gtags; struct members and many
+  struct, union and enum tags exist only in ctags, so `sym`, `members`, `value` and `hooks`
+  need the ctags index, and `typeof`, `targets` and `enum` find less without it. When the two
+  disagree on a function or a macro, prefer gtags: `def`, `callers` and `refs` read gtags
+  first, so the answers you build on are drawn from its lines.
+- **Same name, different symbol.** C keeps struct tags and functions apart, so `def X` can
+  return both `struct X` and the function `X`. Check `kind` against what you were asked.
+- **Excluded paths.** `status` lists the patterns in `.ctrail/config.json`. When an answer
+  is empty and an exclusion covers the place you expected, say so; do not work around it with
+  your own grep — the user excluded it on purpose.
+- **Counting with `--group`.** Only `value` counts writes by itself; `func` and `file` count
+  every use, reads included. Add `--assign` to count writes per function or file.
+- **`--type`** keeps a member's uses whose receiver resolves to that struct (typedefs and
+  chains such as `s->statem.state` followed; every use on a line is checked, so a line with
+  `a->x + b->x` is kept when either receiver is that struct). Uses whose receiver cannot be
+  typed (a cast, a `void *`, a macro) are left out and counted.
+- **`unused`** reads a static function's own file, including files it includes from its own
+  folder. A listed function means no use was seen there; names built with `##` and uses in
+  generated files missing from the tree go under "may be used", and those can still be used.
+  Neither proves that deleting the function is safe.
+- **`targets` by position** counts members in the order the struct declares them; a nested
+  struct in the body can shift the count, so open a `by position` line before relying on it.
+- **`logsite`** matches the fixed parts of the text against format strings in the order
+  they appear, checking each value against its `%` specifier; it never runs the code. `matched
+  whole format` is a full match; `matched N/M format chars` is partial (the message may be
+  built in pieces, or come from another version). A message assembled at run time from
+  several strings can match only in part, or not at all.
+- **`value`** needs the ctags index, and `enum` finds fewer enums without it. A member after an `#if` that changes the count
+  has no value. Without `--prefix`, `value` matches only `#define`s written as a plain number;
+  with it, expressions are computed too. A match is "this name equals N", not "this name was
+  used": several families can share a number, so pick the prefix from the code that logged it.
+- **`locks`** reads one function path by path. Locks are matched by the text of their
+  argument (no aliasing), a lock taken inside a callee is seen only when the callee's name
+  looks like a lock call, loops are walked once and only the first `#if` branch is read. `?`
+  means held on some paths only. A lock API it does not know can be added under `"locks"` in
+  `.ctrail/config.json`. Read the lines before reporting a leaked lock.
+- **`exits`** pairs acquires with releases by name (malloc/free, get/put, open/close, lock
+  pairs, `X_new`/`X_free`). A flagged path is a candidate: it is not flagged when it is the
+  acquire's own failure check, returns the variable, hands it on or passes it to a
+  `*free`/`*put`/`*release`/`*destroy`/`*close` call, but ownership moved some other way is not
+  seen. Paths that jump backward can be missed.
+- **`raises`** finds error calls (PANIC, BUG, abort, exit, FATAL, ERROR, WARN, assert, OpenSSL
+  errors, ...) in the callees reached by name, with the chain and `[when]` of each. Calls
+  through function pointers are not followed, and it stops at 200 functions or 20 s: an empty
+  level is "not seen", not "cannot happen".
+- **`members --layout`** is an estimate: natural alignment, the first branch of each `#if`,
+  `packed`/`aligned(N)` read, `#pragma pack` not. It stops at a member whose size it cannot
+  tell; check an offset against the compiler before relying on it.
+- **`expand`** uses the `#define`s in the tree. With several, the marked one is a guess unless
+  a profile chose it; pick another with `--use NAME=FILE[:LINE]`. A macro with no `#define` in
+  the tree (system headers) is left as it is.
+- **`unused --global`** reads the gtags reference index: rows in "maybe" (assembler, linker
+  scripts, `##`, strings, weak definitions, API-marked headers) need a look, and names used
+  from outside the tree (a library's users, plugins) are not seen.
+- **`macro`** follows C int (32-bit) and unsigned rules for literals, refuses overflow and
+  too-wide shifts, skips casts to integer types, does not evaluate `#if`, flags a name with
+  several `#define`s, and gives no value when they disagree; the hint names identifiers with
+  no `#define` in the tree (often from a generated header).
+
+## Build profile
+
+`--define NAME[=VALUE]`, `--undef NAME` (repeatable) and `--config FILE` (a Linux `.config`, or a
+header of `#define` lines such as `autoconf.h` or `pg_config.h`) work on `callers`, `callees`,
+`path`, `impact`, `refs`, `ifdef`, `expand`, `raises`, `exits` and `hooks`; `--no-profile` ignores
+the default from `.ctrail/config.json`. MCP inputs are `defines`, `undefs`, `config`,
+`only_built` and `no_profile`. `--only-built` (callers, callees, path, impact, refs) drops
+compiled-out rows; `path` never uses a compiled-out call. Use `ifdef FILE:LINE` with the profile
+to answer "is this built?" rather than reasoning about the flags yourself.
+
+## Reporting
+
+- State the limit in the same sentence as the finding, not as a paragraph of caveats:
+  "`F` is called from 3 places in `foo.c`; calls through function pointers would not show."
+- Never write a `file:line` that did not come out of a tool's answer.
+- Do not turn "no direct chain seen" into "unreachable", or "0 results" into "does not
+  exist"; say "likely" for the `#if` judgements made without a profile, and name the profile
+  when you used one.
+- `locks`, `exits` and `raises` give candidates: read the lines before calling one a bug.
+- If the index is stale, say so next to the locations.

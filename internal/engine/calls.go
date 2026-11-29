@@ -1,0 +1,1591 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Taka-S-dev/ctrail/internal/search"
+)
+
+// ---- callers ----
+
+// CallerNode は呼び出し元の1件。Callers は更に上の呼び出し元（depth > 1 のとき）。
+type CallerNode struct {
+	Func     string `json:"func"` // 空 = ファイルスコープの登録（関数ポインタの表など）
+	File     string `json:"file"`
+	Line     int    `json:"line,omitempty"` // 呼び出し元の関数の定義行
+	CallLine int    `json:"call_line"`
+	Indirect bool   `json:"indirect,omitempty"`
+	// Table は Func が関数ではなく、関数ポインタの表（ファイルスコープの初期化子）の
+	// 変数名であること。表の名前を使っている所を辿るので、表を通した呼び出しも
+	// 1 段先まで見える。表は呼ばれる物ではないので、使う所が無くても入口ではない
+	Table bool `json:"table,omitempty"`
+	// Reaches は、同じ名前の定義が複数あって、どれの話か指されていないとき、
+	// この呼び出しが届く定義のファイル（static はそのファイルの中からしか呼べない）。
+	// 末尾の ? は、外部リンケージの定義が複数あって近さで選んだだけ（リンクの仕方で決まる）
+	Reaches string `json:"reaches,omitempty"`
+	// Slot は、Table のとき、関数が入っている構造体の型とメンバー
+	Slot *Slot `json:"slot,omitempty"`
+	// Param は、関数を引数として受け取り、その引数を呼んでいる行であること（コールバック）。
+	// 何番目の引数か（1 始まり）
+	Param int `json:"param,omitempty"`
+	// Arg は --arg N のときの、この呼び出しが N 番目の引数に渡している式
+	Arg string `json:"arg,omitempty"`
+	// ViaMacro は、関数を本体で呼んでいるマクロを呼んでいる行であること。そのマクロの名前
+	ViaMacro string `json:"via_macro,omitempty"`
+	// Through は、表のメンバーを通して呼んでいる行（`o->read(...)`）であること。そのメンバー名
+	Through string `json:"through,omitempty"`
+	Cond    *Cond  `json:"cond,omitempty"` // 呼び出しの行を囲む #if
+	// When は呼び出しの行が実行される条件（外側から: if / else / case / 前の早い return）
+	When []string `json:"when,omitempty"`
+	// Held は --held のときの、呼び出しの行で持っているロック（locks.go。末尾の ? は一部の道でだけ）
+	Held []string `json:"held,omitempty"`
+	Text string   `json:"text,omitempty"` // 呼び出し行のソース
+	// WrittenBy は、呼び出し元の関数が関数形のマクロで書かれていること（`SYSCALL_DEFINE3(read,
+	// ...) {`）。Func はマクロの名前で、これはマクロの最初の引数。その関数は名前を貼り合わせて
+	// 作られるので、上の呼び出し元は名前では探せない
+	WrittenBy string       `json:"written_by,omitempty"`
+	Stop      string       `json:"stop,omitempty"` // 上へ辿るのを止めた理由
+	Callers   []CallerNode `json:"callers,omitempty"`
+	// MoreCalls は同じ関数の中の 2 つ目からの呼び出し（行は関数ごとに 1 つにまとめるが、
+	// 呼び出しの行は落とさない）
+	MoreCalls []MoreCall `json:"more_calls,omitempty"`
+}
+
+// MoreCall は呼び出し元の関数の中の、もう 1 つの呼び出しの行。
+type MoreCall struct {
+	CallLine int      `json:"call_line"`
+	Text     string   `json:"text,omitempty"`
+	Arg      string   `json:"arg,omitempty"`
+	When     []string `json:"when,omitempty"`
+	Held     []string `json:"held,omitempty"`
+}
+
+// moreCalls は search がまとめたほかの呼び出しの行に、その行のソースを付ける。
+func moreCalls(s search.CallSite) []MoreCall {
+	if len(s.More) == 0 {
+		return nil
+	}
+	lines, _ := search.CachedLines(s.File)
+	out := make([]MoreCall, 0, len(s.More))
+	for _, l := range s.More {
+		m := MoreCall{CallLine: l}
+		if l >= 1 && l <= len(lines) {
+			m.Text = strings.TrimSpace(lines[l-1])
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+type CallersResult struct {
+	Word      string       `json:"word"`
+	Depth     int          `json:"depth"`
+	Callers   []CallerNode `json:"callers"`
+	Engine    string       `json:"engine,omitempty"`
+	Truncated bool         `json:"truncated,omitempty"`
+	// Dropped は名前は合うが、別のファイルにある同名の定義（static）に届く呼び出しとして外した数
+	Dropped int `json:"dropped,omitempty"`
+	// CompiledOut はビルドの設定で切れているとして落とした行の数（only-built）
+	CompiledOut int `json:"compiled_out,omitempty"`
+	// Unsure は、表のメンバーを呼んでいる所のうち、受け手の型を辿れずに数えなかった数
+	Unsure int `json:"unsure,omitempty"`
+	// Arg は --arg で見た引数の番号、Args は渡している式ごとの数（多い順）
+	Arg  int        `json:"arg,omitempty"`
+	Args []ArgCount `json:"args,omitempty"`
+	// Fanout は、上へ辿る関数の数の上限に達して、残りを辿らなかったこと
+	Fanout bool `json:"fanout,omitempty"`
+	// MacroCut は、ラッパーマクロの呼び出し元を時間の上限で調べきれなかったこと
+	MacroCut bool `json:"macro_cut,omitempty"`
+	// Held は --held で各行に持っているロックを付けたこと。Locked は、聞かれた名前が
+	// _locked で終わる（呼ぶ側がロックを持っている決まり）こと
+	Held   bool   `json:"held,omitempty"`
+	Locked bool   `json:"locked,omitempty"`
+	Hint   string `json:"hint,omitempty"`
+}
+
+// callersExpandMax と callersTimeBudget は、深さ 2 以上で上へ辿る関数の数と時間の上限。
+const (
+	callersExpandMax  = 150
+	callersTimeBudget = 20 * time.Second
+)
+
+// macroCallersBelow より直接の呼び出し元が少ないときだけ、ラッパーマクロ越しの呼び出しを探す。
+const macroCallersBelow = 50
+
+// callerSites は1段ぶんの呼び出し元。
+func (e *Engine) callerSites(ctx context.Context, word, dir, glob string) ([]search.CallSite, string, bool, error) {
+	scope, err := e.Dir(dir)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return search.FindRefSites(ctx, search.RefQuery{
+		Word:        word,
+		Root:        e.Root,
+		Scope:       scope,
+		Glob:        glob,
+		CallersOnly: true,
+		// これで全部かを見る一覧なので上限は高く取り、触れたら truncated で伝える
+		Limit: 1000,
+	})
+}
+
+// callerSitesOf は defFile にある name の定義に届く呼び出し元だけを返す（visibility.go）。
+// defFile が空で定義が複数なら絞らない。第5戻り値は、別の定義に届くとして外した数。
+func (e *Engine) callerSitesOf(ctx context.Context, name, defFile, dir, glob string) ([]search.CallSite, string, bool, int, error) {
+	sites, engine, truncated, err := e.callerSites(ctx, name, dir, glob)
+	if err != nil {
+		return nil, engine, truncated, 0, err
+	}
+	sites = dropNameCollisions(dropShadowed(sites, name), name)
+	sites, dropped := e.visibleSites(ctx, name, defFile, sites)
+	return e.dropCompiledOut(ctx, sites), engine, truncated, dropped, nil
+}
+
+// dropShadowed は、その関数の中で name が引数かローカル変数になっている所を外す。
+// C ではその変数が同名の関数を隠すので、そこでの name は関数のことではない。
+func dropShadowed(sites []search.CallSite, name string) []search.CallSite {
+	type fileScopes struct {
+		lines []string
+		frs   []search.FuncRange
+	}
+	files := map[string]*fileScopes{}
+	m := newLocalMatcher(name)
+	out := sites[:0:0]
+	for _, s := range sites {
+		if s.Func == "" || s.Table {
+			out = append(out, s)
+			continue
+		}
+		fs, ok := files[s.File]
+		if !ok {
+			fs = &fileScopes{}
+			if lines, err := search.CachedLines(s.File); err == nil {
+				fs.lines, fs.frs = lines, search.CachedFunctionRanges(s.File)
+			}
+			files[s.File] = fs
+		}
+		sc := funcScope{lines: fs.lines}
+		for _, fr := range fs.frs {
+			if fr.Start <= s.CallLine && s.CallLine <= fr.End {
+				sc.start, sc.end = fr.Start, fr.End
+			}
+		}
+		if m.in(sc) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// Callers は word を呼んでいる所を上へ辿る。depth は 1〜5。循環は止める。
+// コメント・文字列の中だけの出現と #if 0 の中は除く。関数ポインタ経由や
+// マクロが作る呼び出しは見えないので、直接の呼び出しについての答えになる。
+// word は `name@file` で、同じ名前のうちそのファイルの定義を指せる。上の段は、
+// 呼び出し元の関数が定義されているファイルで同じように絞る。
+// CallersOptions は呼び出し元の問いの指定。
+type CallersOptions struct {
+	Word  string
+	Dir   string
+	Glob  string
+	Depth int
+	Arg   int // 1 以上なら、呼び出しごとにその番目の引数を読む
+	// Held は、呼び出しの行ごとに、そこで持っているロックを付けること
+	Held bool
+}
+
+func (e *Engine) Callers(ctx context.Context, word, dir, glob string, depth int) (CallersResult, error) {
+	// 取り込みの閉包の印は、この問い合わせの中では 1 回だけ確かめる（visibility.go）
+	ctx = withVisScope(ctx)
+	return e.CallersWith(ctx, CallersOptions{Word: word, Dir: dir, Glob: glob, Depth: depth})
+}
+
+// CallersWith は Callers に引数の読み取りなどの指定を足したもの。
+func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResult, error) {
+	word, dir, glob, depth := o.Word, o.Dir, o.Glob, o.Depth
+	if word == "" {
+		return CallersResult{}, errors.New("word is required")
+	}
+	depth = clamp(depth, 1, 5)
+	res := CallersResult{Word: word, Depth: depth, Callers: []CallerNode{}}
+	// C++ の修飾名は、囲みに合う定義のファイルを選んで NAME@FILE として引く
+	word, scopeNote, scoped, err := e.resolveScoped(ctx, word)
+	if err != nil {
+		return res, err
+	}
+	scopeCut := 0 // 修飾名で聞かれて、別の囲みを書いた呼び出しとして外した数
+	name, defFile := splitQualified(word)
+	visited := map[string]bool{name + "@" + defFile: true}
+	l := e.linkageOf(ctx, name)
+	annotate := defFile == "" && len(l.defs) > 1
+
+	var expand func(w, wFile string, level int) ([]CallerNode, error)
+	var grow func(nodes []CallerNode, callee string, level int) error
+	// 同じ型とメンバーの表がいくつもある（curl の Curl_handler_*）ので、1 回の問い合わせの
+	// 中でメンバーを呼ぶ所の検索を使い回す
+	type memberCalls struct {
+		sites  []search.CallSite
+		unsure int
+	}
+	memberCache := map[string]memberCalls{}
+	// 同じ名前の別の定義（main、static の init）を辿るときも、名前での呼び出し元の検索は
+	// 同じなので、1 回の問い合わせの中で使い回す（gtags に無い名前は rg の全体の検索になる）
+	type rawSites struct {
+		sites     []search.CallSite
+		engine    string
+		truncated bool
+		err       error
+	}
+	raw := map[string]rawSites{}
+	expanded := 0
+	deadline := time.Now().Add(callersTimeBudget)
+	ptrVar := false // 聞かれた名前が関数ポインタの変数だった
+	expand = func(w, wFile string, level int) ([]CallerNode, error) {
+		r, seen := raw[w]
+		if !seen {
+			r.sites, r.engine, r.truncated, r.err = e.callerSites(ctx, w, dir, glob)
+			// 聞かれた名前が関数の外の関数ポインタの変数（フック）なら、呼び出し元はその変数を
+			// 呼んでいる所（`(*ExecutorRun_hook)(...)`）。定義と extern の宣言は呼び出しではない
+			if level == 1 && e.isPtrVar(ctx, w) {
+				if ps, cut := e.ptrVarCallSites(ctx, w, dir, glob); len(ps) > 0 {
+					r.sites, r.truncated = ps, r.truncated || cut
+					ptrVar = true
+				}
+			}
+			raw[w] = r
+		}
+		if r.err != nil {
+			return nil, r.err
+		}
+		sites, engine, truncated := dropNameCollisions(dropShadowed(r.sites, w), w), r.engine, r.truncated
+		if scoped != nil && level == 1 {
+			// 修飾名で聞かれた段は、C のリンケージではなく呼び出しに書いた囲みで絞る。外した数は
+			// Dropped（別のファイルの static に届く呼び出し）とは別に hint で言う
+			var cut int
+			sites, cut = scoped.keepCalls(sites)
+			scopeCut += cut
+		} else {
+			var dropped int
+			sites, dropped = e.visibleSites(ctx, w, wFile, sites)
+			res.Dropped += dropped
+		}
+		sites = e.dropCompiledOut(ctx, sites)
+		if res.Engine == "" {
+			res.Engine = engine
+		}
+		if truncated {
+			res.Truncated = true
+		}
+		nodes := make([]CallerNode, 0, len(sites))
+		for _, s := range sites {
+			n := CallerNode{
+				Func: s.Func, File: e.Rel(s.File), Line: s.Line, CallLine: s.CallLine,
+				Indirect: s.Indirect, Table: s.Table, Text: strings.TrimSpace(s.Text),
+				MoreCalls: moreCalls(s),
+			}
+			if ptrVar && level == 1 {
+				n.Through = w // 関数ポインタの変数を通して呼んでいる
+			}
+			if annotate && level == 1 {
+				f, sure := e.reachesSure(ctx, l, n.File)
+				if f != "" && !sure {
+					f += "?" // 外部リンケージの定義が複数。近さで選んだだけ
+				}
+				n.Reaches = f
+			}
+			nodes = append(nodes, n)
+		}
+		// 本体で w を呼んでいるマクロ（ラッパー）を呼んでいる所。問われた名前でだけ見る
+		// （上の段ごとに探すと、深さ 2 で呼び出し元の数だけ検索が増える）。直接の呼び出し元が
+		// 多い関数（kfree）に足しても雑音になるだけなので、少ないときだけ探す
+		var msites []search.CallSite
+		var mvia []string
+		if level == 1 && len(sites) < macroCallersBelow {
+			var cut bool
+			msites, mvia, cut = e.macroCallerSites(ctx, w, dir, glob)
+			res.MacroCut = res.MacroCut || cut
+		}
+		for i, s := range msites {
+			if e.onlyBuilt(ctx) && e.compiledOut(ctx, s.File, s.CallLine) {
+				countDropped(ctx, 1)
+				continue
+			}
+			n := CallerNode{
+				Func: s.Func, File: e.Rel(s.File), Line: s.Line, CallLine: s.CallLine,
+				ViaMacro: mvia[i], Text: strings.TrimSpace(s.Text),
+			}
+			dup := false
+			for _, x := range nodes {
+				if x.Func == n.Func && x.File == n.File && x.CallLine == n.CallLine {
+					dup = true
+				}
+			}
+			if !dup {
+				nodes = append(nodes, n)
+			}
+		}
+		return nodes, grow(nodes, w, level)
+	}
+	// grow は1段ぶんの行を、上へ辿る。表の行には、その表のメンバーを通して呼んでいる所を
+	// 子として付ける（深さの上限に達していても付ける: 実質的には直接の呼び出し元のため）
+	grow = func(nodes []CallerNode, callee string, level int) error {
+		for i := range nodes {
+			n := &nodes[i]
+			key := n.Func + "@" + n.File
+			// 名前の取れない表（`DEFINE_SCHED_CLASS(fair) = {` のようにマクロで宣言）でも、
+			// `.m = f` のメンバーの名前を持つ struct がツリーに 1 つだけなら型はそれに決まる
+			// メンバーの名前が 1 つに決まらなくても、宣言のマクロを展開すれば型と表の名前が分かる
+			tableName := n.Func
+			if n.Func == "" && !n.Table {
+				if slot, ok := e.uniqueMemberSlot(n.Text, callee); ok {
+					n.Table, n.Slot = true, &slot // 名前は空のまま（上へは辿らない）
+				} else if d := declAboveIn(e.Abs(n.File), n.CallLine); d > 0 {
+					if slot, ok := e.tableSlot(e.Abs(n.File), d, n.CallLine, callee); ok {
+						n.Table, n.Slot = true, &slot
+					}
+				}
+				if n.Table {
+					_, tableName = e.tableDecl(e.Abs(n.File), declAboveIn(e.Abs(n.File), n.CallLine))
+				}
+			}
+			if n.Table {
+				slot, ok := Slot{}, false
+				if n.Slot != nil {
+					slot, ok = *n.Slot, true
+				} else {
+					slot, ok = e.tableSlot(e.Abs(n.File), n.Line, n.CallLine, callee)
+				}
+				if ok {
+					n.Slot = &slot
+					ck := slot.Struct + "." + slot.Member + "@" + tableName
+					got, seen := memberCache[ck]
+					if !seen {
+						got.sites, got.unsure = e.memberCallSites(ctx, slot, tableName)
+						memberCache[ck] = got
+						res.Unsure += got.unsure
+					}
+					sites := e.dropCompiledOut(ctx, got.sites)
+					var through []CallerNode
+					for _, s := range sites {
+						through = append(through, CallerNode{
+							Func: s.Func, File: e.Rel(s.File), Line: s.Line, CallLine: s.CallLine,
+							Indirect: true, Through: "." + slot.Member, Text: s.Text,
+						})
+					}
+					if level < depth {
+						if err := grow(through, n.Func, level+1); err != nil {
+							return err
+						}
+					}
+					n.Callers = append(n.Callers, through...)
+				}
+			}
+			// 関数を引数として渡している行なら、受け取った関数がその引数を呼んでいる行を付ける
+			if n.Indirect && !n.Table && n.Func != "" && n.Through == "" {
+				g, k, ok := passedAt(n.Text, callee)
+				if !ok {
+					g, k, ok = passedAt(callTextAround(e.Abs(n.File), n.CallLine), callee)
+				}
+				if ok {
+					for _, pc := range e.paramCalls(ctx, g, k, n.File) {
+						n.Callers = append(n.Callers, CallerNode{
+							Func: pc.fn, File: pc.file, Line: pc.defLine, CallLine: pc.callLine,
+							Indirect: true, Param: k, Text: pc.text,
+						})
+					}
+				}
+			}
+			if n.Func != "" && !n.Table {
+				n.WrittenBy = e.writtenBy(ctx, n.Func, n.File, n.Line)
+			}
+			switch {
+			case n.Func == "":
+				n.Stop = "registration"
+			case n.WrittenBy != "":
+				n.Stop = "macro_written"
+			case level >= depth:
+				if depth > 1 {
+					n.Stop = "depth"
+				}
+			case visited[key]:
+				n.Stop = "visited"
+			case expanded >= callersExpandMax || time.Now().After(deadline):
+				// 呼び出し元が何百もある名前（STACK_OF のような誤って関数と見なされたマクロ）を
+				// 全部上へ辿ると数分かかる。上限で止め、絞り方を言う
+				n.Stop = "fanout"
+				res.Fanout = true
+			default:
+				visited[key] = true
+				expanded++
+				// 呼び出し元の関数は、呼び出しのあるファイルで定義されている
+				sub, err := expand(n.Func, n.File, level+1)
+				if err != nil {
+					return err
+				}
+				n.Callers = append(sub, n.Callers...)
+				if len(n.Callers) == 0 {
+					n.Stop = "no_callers"
+					if n.Table {
+						n.Stop = "unused_table"
+					}
+				}
+			}
+		}
+		return nil
+	}
+	top, err := expand(name, defFile, 1)
+	if err != nil {
+		return res, err
+	}
+	e.noteCallers(ctx, top)
+	if o.Held {
+		e.noteHeld(top)
+		res.Held = true
+	}
+	res.Locked = strings.HasSuffix(name, "_locked")
+	res.CompiledOut = droppedBuilt(ctx)
+	if o.Arg > 0 {
+		res.Arg = o.Arg
+		res.Args = e.noteArgs(top, name, o.Arg)
+	}
+	res.Callers = top
+	if ptrVar {
+		res.Hint = name + " is a function-pointer variable: these are the calls through it; `targets " + name + "` lists the functions stored in it"
+	}
+	// 全部の行が同じ定義に届くとみなしたなら、行ごとに書かず 1 回だけ言う
+	if annotate {
+		same := ""
+		uniform := len(top) > 0
+		for _, n := range top {
+			if n.Reaches == "" || (same != "" && n.Reaches != same) {
+				uniform = false
+				break
+			}
+			same = n.Reaches
+		}
+		if uniform {
+			for i := range top {
+				top[i].Reaches = ""
+			}
+			res.Hint = "'" + name + "' has " + strconv.Itoa(len(l.defs)) + " definitions; every call here was taken to reach " + strings.TrimSuffix(same, "?")
+			if strings.HasSuffix(same, "?") {
+				res.Hint += " (a guess by directory: the linker decides)"
+			}
+			res.Hint += ". Ask for another with " + name + "@FILE"
+			annotate = false
+		}
+	}
+	// どの定義に届くかの hint は、上限で止めたことの hint と並べて残す
+	reach := res.Hint
+	switch {
+	case res.Fanout:
+		res.Hint = "stopped walking up (" + strconv.Itoa(callersExpandMax) + " functions or 20s; rows marked [not walked]); narrow with --dir or --glob, or ask for one caller at a time"
+	case res.Truncated:
+		res.Hint = "the caller list was capped by the text-scan fallback, so this is a sample; build a gtags index (`ctrail index`) for every caller, or narrow with --dir/--glob"
+	case annotate:
+		res.Hint = "'" + name + "' has " + strconv.Itoa(len(l.defs)) + " definitions; each row says which one it reaches (a trailing ? is a guess by directory: the linker decides). Ask for one with " + name + "@FILE"
+	}
+	if reach != "" && res.Hint != reach {
+		res.Hint = reach + "; " + res.Hint
+	}
+	if scopeNote != "" {
+		if scopeCut > 0 {
+			scopeNote += "; " + strconv.Itoa(scopeCut) + " call(s) written with another scope were left out"
+		}
+		res.Hint = joinWhy(scopeNote, res.Hint)
+	}
+	return res, nil
+}
+
+// ---- callees ----
+
+// Callee は呼び出し先の1件。
+type Callee struct {
+	Name     string `json:"name"`
+	CallLine int    `json:"call_line"`
+	Kind     string `json:"kind,omitempty"`
+	Def      *Loc   `json:"def,omitempty"` // 一番それらしい定義
+	Defs     int    `json:"defs"`          // 定義の候補の数
+	// Confidence は Def の確かさ。low は「違う定義を選んでいるかもしれない」
+	Confidence string `json:"confidence"`
+	// Why は、選んだ定義に呼び出しが届くとリンケージの規則と取り込みで言えないときの理由。
+	// 候補の数や近さ（Confidence の順位の側）とは別に、届くかの確かさを言う
+	Why string `json:"why,omitempty"`
+	// NotVisible は、選んだ定義がこの呼び出しからは見えないこと（ほかのファイルの static、
+	// 取り込みの見えないヘッダーの static）。辿る先にはしない
+	NotVisible  bool     `json:"not_visible,omitempty"`
+	Macro       bool     `json:"macro,omitempty"`
+	NonCallable bool     `json:"non_callable,omitempty"`
+	Trivial     bool     `json:"trivial,omitempty"`
+	Near        bool     `json:"near,omitempty"`
+	Follow      bool     `json:"follow,omitempty"` // 辿る価値がある（マクロでも型でも汎用品でもない）
+	Text        string   `json:"text,omitempty"`
+	Cond        *Cond    `json:"cond,omitempty"` // 呼び出しの行を囲む #if
+	When        []string `json:"when,omitempty"` // 呼び出しの行が実行される条件
+	Sig         string   `json:"sig,omitempty"`  // --info のときの、呼び出し先のシグネチャ
+	// ViaMacro は、マクロの本体で呼んでいる関数であること（呼んでいるのはそのマクロ）
+	ViaMacro string `json:"via_macro,omitempty"`
+	// Via は、関数の中の関数ポインタ（この名前の変数）を通して呼ばれること。
+	// その変数に入れている関数を行き先として並べたもの
+	Via string `json:"via,omitempty"`
+	// Param は、呼んでいるのが関数の引数（関数ポインタ）で、中で入れている所が無いこと。
+	// 何番目の引数か（1 始まり）。行き先は呼び出し元が渡す値で決まる
+	Param int `json:"param,omitempty"`
+	// From は、ローカルの関数ポインタに入れている値が関数の名前ではないとき、その出どころ
+	// （"the return value of get_callback"、"s->info_callback"）
+	From     []string       `json:"from,omitempty"`
+	Preview  string         `json:"preview,omitempty"`
+	Stop     string         `json:"stop,omitempty"`
+	Children []Callee       `json:"children,omitempty"`
+	Indirect []IndirectCall `json:"indirect,omitempty"`
+}
+
+// IndirectCall は関数ポインタ経由の呼び出し（s->method->read(...) など）。
+// メンバー名で定義を引くと同名の別関数に当たるので、名前では解決しない。行き先は
+// targets と同じく、そのメンバー（または変数）に入れている所から引く。
+type IndirectCall struct {
+	Name     string `json:"name"`
+	CallLine int    `json:"call_line"`
+	Receiver string `json:"receiver,omitempty"`
+	Text     string `json:"text,omitempty"`
+	// Pointer は、メンバーではなく関数の外の関数ポインタの変数（フック）を呼んでいること
+	Pointer bool `json:"pointer,omitempty"`
+	// Struct はメンバーの持ち主の型、Table は受け手が名前の付いた表のときその名前
+	Struct string `json:"struct,omitempty"`
+	Table  string `json:"table,omitempty"`
+	// Resolved は行き先を引いたこと（引かなかったときは Targets も Total も空）
+	Resolved bool `json:"resolved,omitempty"`
+	// Targets は行き先の最初の数件、Total はその総数、Untyped は型を辿れずに数えた件数
+	Targets []string `json:"targets,omitempty"`
+	Total   int      `json:"total,omitempty"`
+	Untyped int      `json:"untyped,omitempty"`
+}
+
+const (
+	calleesIndirectMax  = 8 // 1 回の callees で行き先を引く関数ポインタの呼び出しの数
+	calleesTargetSample = 5 // 行き先を名前で見せる数
+)
+
+type CalleesOptions struct {
+	Word string
+	File string
+	Line int
+	// EndLine を Line より後ろにすると、関数ではなく Line〜EndLine の行だけを見る。
+	// 走査器が関数を認識できないとき（マクロで定義された関数、#ifdef でブレースの
+	// 対応が崩れる関数）の出口で、1 つの分岐や case だけを見るのにも使う
+	EndLine    int
+	Depth      int
+	KeepMacros bool
+	KeepTypes  bool
+	Preview    int  // 0 = 付けない。各呼び出し先の本体の先頭 N 行
+	Info       bool // 辿る価値のある呼び出し先にシグネチャを付ける
+}
+
+type CalleesResult struct {
+	Caller    string         `json:"caller,omitempty"`
+	File      string         `json:"file"`
+	Line      int            `json:"line"`
+	EndLine   int            `json:"end_line,omitempty"` // 行の範囲だけを見たとき
+	Depth     int            `json:"depth"`
+	Callees   []Callee       `json:"callees"`
+	Indirect  []IndirectCall `json:"indirect,omitempty"`
+	Excluded  Excluded       `json:"excluded"`
+	Truncated bool           `json:"truncated,omitempty"`
+	// CompiledOut はビルドの設定で切れているとして落とした呼び出しの数（only-built）
+	CompiledOut int `json:"compiled_out,omitempty"`
+}
+
+// Excluded は既定で落とした呼び出し先の名前。本当に捨ててよいかを名前で確かめられるように。
+type Excluded struct {
+	Macros      []string `json:"macros,omitempty"`
+	NonCallable []string `json:"non_callable,omitempty"`
+}
+
+// Callees は関数の中から呼んでいるものを、定義と確かさを付けて返す。
+// 既定でマクロと呼び出せない名前（型・メンバー）は落とし、落とした名前は Excluded に残す。
+func (e *Engine) Callees(ctx context.Context, o CalleesOptions) (CalleesResult, error) {
+	// 取り込みの閉包の印は、この問い合わせの中では 1 回だけ確かめる（visibility.go）
+	ctx = withVisScope(ctx)
+	file, line := o.File, o.Line
+	if file == "" || line < 1 {
+		if o.Word == "" {
+			return CalleesResult{}, errors.New("pass a function name, or file and line")
+		}
+		loc, err := e.ResolveFunc(ctx, o.Word)
+		if err != nil {
+			return CalleesResult{}, err
+		}
+		file, line = loc.File, loc.Line
+	}
+	// C++ の修飾名なら、自分（再帰）を外すのに使う名前は最後の名前（呼び出しの名前と比べる）
+	if w, _ := splitQualified(o.Word); strings.Contains(w, "::") {
+		o.Word = w[strings.LastIndex(w, "::")+2:]
+	}
+	depth := clamp(o.Depth, 1, 5)
+	abs := e.Abs(file)
+	res := CalleesResult{File: e.Rel(abs), Line: line, Depth: depth}
+	if o.EndLine > line {
+		res.EndLine = o.EndLine
+	}
+
+	level, name, truncated, err := e.calleeLevel(ctx, abs, line, o.EndLine, o.Word, o, &res.Excluded, true)
+	if err != nil {
+		return res, err
+	}
+	res.Caller = name
+	res.Truncated = truncated
+	res.Callees = level.direct
+	res.Indirect = level.indirect
+
+	visited := map[string]bool{name + "@" + res.File: true}
+	if depth > 1 {
+		for i := range res.Callees {
+			e.expandCallee(ctx, &res.Callees[i], depth, 1, visited, o)
+		}
+	}
+	if o.Preview > 0 {
+		e.attachPreviews(res.Callees, clamp(o.Preview, 1, 30))
+	}
+	e.noteCallees(ctx, res.File, res.Callees)
+	if e.onlyBuilt(ctx) {
+		res.Callees = pruneCallees(ctx, res.Callees)
+		kept := res.Indirect[:0:0]
+		for _, ic := range res.Indirect {
+			if e.compiledOut(ctx, res.File, ic.CallLine) {
+				countDropped(ctx, 1)
+				continue
+			}
+			kept = append(kept, ic)
+		}
+		res.Indirect = kept
+		res.CompiledOut = droppedBuilt(ctx)
+	}
+	if o.Info {
+		var walk func([]Callee)
+		walk = func(cs []Callee) {
+			for i := range cs {
+				if cs[i].Def != nil && cs[i].Follow {
+					cs[i].Sig, _ = signatureAt(e.Abs(cs[i].Def.File), cs[i].Def.Line, cs[i].Kind)
+				}
+				walk(cs[i].Children)
+			}
+		}
+		walk(res.Callees)
+	}
+	if res.Callees == nil {
+		res.Callees = []Callee{}
+	}
+	return res, nil
+}
+
+type calleeSet struct {
+	direct   []Callee
+	indirect []IndirectCall
+}
+
+// calleeLevel は1段ぶんの呼び出し先を取り、定義を引いて判定を付け、絞り込む。
+// resolve のとき、関数ポインタを通す呼び出しの行き先を targets と同じ決め方で引く
+// （上限 calleesIndirectMax 件。深い段では引かない: 1 件ごとに代入の検索になる）。
+func (e *Engine) calleeLevel(ctx context.Context, absFile string, line, endLine int, self string, o CalleesOptions, ex *Excluded, resolve bool) (calleeSet, string, bool, error) {
+	var hits []search.CalleeHit
+	var funcName string
+	var truncated bool
+	var err error
+	if endLine > line {
+		hits, truncated, err = search.FindCalleesInRange(absFile, line, endLine, e.Root)
+		// 範囲を囲む関数を自分とみなす（見出しの行を含めたときに自分を数えない）
+		if lines, lerr := search.CachedLines(absFile); lerr == nil {
+			for _, fr := range search.FunctionRanges(lines) {
+				if fr.Start <= line && line <= fr.End {
+					funcName = fr.Name
+				}
+			}
+		}
+	} else {
+		hits, funcName, truncated, err = search.FindCallees(ctx, absFile, line, e.Root)
+	}
+	if err != nil {
+		return calleeSet{}, "", false, err
+	}
+	if self == "" {
+		self = funcName
+	}
+	var set calleeSet
+	var direct []search.CalleeHit
+	for _, h := range hits {
+		if h.Indirect {
+			set.indirect = append(set.indirect, IndirectCall{Name: h.Name, CallLine: h.CallLine, Receiver: h.Receiver, Text: strings.TrimSpace(h.Text)})
+			continue
+		}
+		if h.Name == self {
+			continue
+		}
+		direct = append(direct, h)
+	}
+	callerRel := e.Rel(absFile)
+	enriched := make([]Callee, len(direct))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i, h := range direct {
+		wg.Add(1)
+		go func(i int, h search.CalleeHit) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			c := e.enrichCallee(ctx, h.Name, absFile, callerRel)
+			c.CallLine = h.CallLine
+			c.Text = strings.TrimSpace(h.Text)
+			enriched[i] = c
+		}(i, h)
+	}
+	wg.Wait()
+	// 呼んでいる名前が関数の引数やローカル変数なら、関数ポインタを通した呼び出し。
+	// 同名の関数があっても、C ではその変数が隠す。入れている関数を行き先にする
+	var resolved []Callee
+	sc := scopeAt(absFile, line)
+	lo, hi := sc.start, sc.end
+	if endLine > line {
+		lo, hi = line, endLine
+	}
+	// `(*fp)(x)` の古い呼び方は `名前(` の形をしていないので、走査器が拾わない。ここで足す
+	enriched = append(enriched, e.derefCalls(ctx, sc, lo, hi, enriched)...)
+	ptrSeen := map[string]bool{}
+	for _, c := range enriched {
+		if c.Trivial {
+			resolved = append(resolved, c)
+			continue
+		}
+		if !sc.isLocal(c.Name) {
+			// 関数の外の関数ポインタの変数（フック）を呼んでいる。行き先はその変数への代入から引く
+			if (c.Kind == "" || varKinds[c.Kind]) && e.isPtrVar(ctx, c.Name) {
+				if !ptrSeen[c.Name] {
+					ptrSeen[c.Name] = true
+					set.indirect = append(set.indirect, IndirectCall{Name: c.Name, CallLine: c.CallLine, Text: c.Text, Pointer: true})
+				}
+				continue
+			}
+			resolved = append(resolved, c)
+			continue
+		}
+		targets, param := e.pointerTargets(ctx, sc, c.Name)
+		from := pointerSources(sc, c.Name)
+		// 同じローカル変数を何度も呼ぶ（`cb(s, START)` と `cb(s, EXIT)`）。走査器は名前ごとに
+		// 最初の行だけを返すので、呼んでいる行を全部並べる
+		calls := localCallLines(sc, lo, hi, c.Name)
+		if len(calls) == 0 {
+			calls = []int{c.CallLine}
+		}
+		for _, cl := range calls {
+			text := c.Text
+			if cl != c.CallLine && cl >= 1 && cl <= len(sc.lines) {
+				text = strings.TrimSpace(sc.lines[cl-1])
+			}
+			switch {
+			case len(targets) > 0:
+				for _, t := range targets {
+					tc := e.enrichCallee(ctx, t, absFile, callerRel)
+					tc.CallLine, tc.Text, tc.Via, tc.From = cl, text, c.Name, from
+					if (len(targets) > 1 || len(from) > 0) && tc.Confidence == "high" {
+						tc.Confidence = "medium" // どれが入っているかは実行のときに決まる
+					}
+					resolved = append(resolved, tc)
+				}
+			case param > 0 && len(from) == 0:
+				resolved = append(resolved, Callee{Name: c.Name, CallLine: cl, Text: text, Kind: "param", Param: param, Confidence: "low"})
+			default:
+				// ローカル変数だが、入れているのが関数の名前ではない（関数の戻り値、構造体から
+				// 取り出した値）。出どころを言う
+				resolved = append(resolved, Callee{Name: c.Name, CallLine: cl, Text: text, Kind: "local", Confidence: "low", From: from})
+			}
+		}
+	}
+	// マクロの本体で呼んでいる関数を、そのマクロを通した呼び出し先として足す
+	var viaMacro []Callee
+	for _, c := range resolved {
+		if !c.Macro || c.Def == nil {
+			continue
+		}
+		for _, fn := range e.macroCallees(ctx, c.Name, *c.Def) {
+			if fn == self {
+				continue
+			}
+			mc := e.enrichCallee(ctx, fn, absFile, callerRel)
+			mc.CallLine, mc.Text, mc.ViaMacro = c.CallLine, c.Text, c.Name
+			viaMacro = append(viaMacro, mc)
+		}
+	}
+	resolved = append(resolved, viaMacro...)
+	for _, c := range resolved {
+		switch {
+		case c.Macro && !o.KeepMacros:
+			if ex != nil {
+				ex.Macros = append(ex.Macros, c.Name)
+			}
+		case c.NonCallable && !o.KeepTypes:
+			if ex != nil {
+				ex.NonCallable = append(ex.NonCallable, c.Name)
+			}
+		default:
+			set.direct = append(set.direct, c)
+		}
+	}
+	if resolve {
+		e.resolveIndirect(ctx, absFile, set.indirect)
+	}
+	return set, self, truncated, nil
+}
+
+// resolveIndirect は関数ポインタを通す呼び出しの行き先を、targets と同じ決め方で引いて
+// 数と最初の数件を付ける（メンバーは代入と表から、関数の外の変数はその変数への代入から）。
+// 定義は引かない（行き先ごとに索引を引くと、行き先が数十ある呼び出しで秒単位になる）。
+func (e *Engine) resolveIndirect(ctx context.Context, absFile string, ics []IndirectCall) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	rel := e.Rel(absFile)
+	for i := range ics {
+		if i == calleesIndirectMax {
+			break
+		}
+		wg.Add(1)
+		go func(ic *IndirectCall) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var names []string
+			if ic.Pointer {
+				ts, _, err := e.ptrVarTargets(ctx, ic.Name, e.Root, false)
+				if err != nil {
+					return
+				}
+				for _, t := range ts {
+					names = append(names, t.Func)
+				}
+				sort.Strings(names)
+			} else {
+				t, err := e.Targets(ctx, TargetsOptions{File: rel, Line: ic.CallLine, Member: ic.Name, noDefs: true})
+				if err != nil {
+					return
+				}
+				ic.Struct, ic.Table, ic.Untyped = t.Struct, t.Table, len(t.Untyped)
+				for _, x := range t.Targets {
+					names = append(names, x.Func)
+				}
+			}
+			ic.Resolved, ic.Total = true, len(names)
+			if len(names) > calleesTargetSample {
+				names = names[:calleesTargetSample]
+			}
+			ic.Targets = names
+		}(&ics[i])
+	}
+	wg.Wait()
+}
+
+// enrichCallee は呼び出し先の名前に定義と判定を付ける。
+//
+// 確かさ（confidence）は選んだ定義をどれだけ信じてよいか:
+//   - high: 候補が1つ / 呼び出し元と同じディレクトリ / 次点と明確に離れている
+//   - medium: 関数の定義が優位だが、近さでは決まらない
+//   - low: 定義が無い、または同名の候補があちこちに散っている
+//
+// 名前で汎用品と分かるもの（spin_lock、le64_to_cpu など）は定義を引かない。
+// 引くと tools/ の下の同名関数のような偽の定義を拾う。
+func (e *Engine) enrichCallee(ctx context.Context, name, callerAbs, callerRel string) Callee {
+	c := Callee{Name: name, Confidence: "low"}
+	if likelyTrivial(name, "") {
+		c.Trivial = true
+		return c
+	}
+	r, err := e.Definition(ctx, name, callerAbs, "")
+	if err != nil {
+		r = DefResult{}
+	}
+	hits := r.Hits
+	c.Defs = len(hits)
+	allDefine, allNonCallable := len(hits) > 0, len(hits) > 0
+	for _, h := range hits {
+		if h.Kind != "define" {
+			allDefine = false
+		}
+		if !nonCallableKinds[h.Kind] {
+			allNonCallable = false
+		}
+	}
+	// 近さ込みの順位で並べ直す（Definition の並びは種類が先）
+	best, second := -1, -1
+	for i, h := range hits {
+		s := rankDef(h.Kind, h.File, callerRel)
+		if best < 0 || s > rankDef(hits[best].Kind, hits[best].File, callerRel) {
+			second = best
+			best = i
+		} else if second < 0 || s > rankDef(hits[second].Kind, hits[second].File, callerRel) {
+			second = i
+		}
+	}
+	switch {
+	case len(hits) == 0:
+		c.Confidence = "low"
+	case len(hits) == 1:
+		c.Confidence = "high"
+	default:
+		top := rankDef(hits[best].Kind, hits[best].File, callerRel)
+		next := rankDef(hits[second].Kind, hits[second].File, callerRel)
+		switch {
+		case top >= 1000, top-next >= 100:
+			c.Confidence = "high"
+		case top >= 100:
+			c.Confidence = "medium"
+		}
+	}
+	// 順位と候補の数は「どれを選ぶか」で、選んだ定義に呼び出しが届くかは別に確かめる。
+	// 候補が 1 つでも、ほかのファイルの static や取り込んでいないヘッダーの static には
+	// 届かない（reachesWhy と同じ規則）
+	if own := ownStatic(e, hits, callerRel); own >= 0 {
+		// 呼び出しのあるファイルの static には、リンケージの規則で必ず届く（同じディレクトリの
+		// ほかのファイルの同名の static と近さの点数が並んでも、こちら）
+		best, c.Confidence = own, "high"
+	} else if best >= 0 && hits[best].Kind == "func" {
+		if vis, why := e.defVisible(ctx, hits[best].File, hits[best].Line, callerRel); vis != visSure {
+			c.Why = why
+			switch vis {
+			case visNo:
+				c.Confidence, c.NotVisible = "low", true
+				// 見える関数の定義がほかにあれば、そちらに届くとみる（確かとはしない）
+				if alt := e.visibleAlt(ctx, hits, best, callerRel); alt >= 0 {
+					c.Why = "the nearest definition is not visible here: " + why + "; " + hits[alt].File + " was assumed"
+					best, c.Confidence, c.NotVisible = alt, "medium", false
+				}
+			case visMaybe:
+				if c.Confidence == "high" {
+					c.Confidence = "medium"
+				}
+			}
+		}
+	}
+	if best >= 0 {
+		h := hits[best]
+		c.Kind = h.Kind
+		c.Def = &Loc{File: h.File, Line: h.Line}
+		c.Near = inCallerSubtree(h.File, callerRel)
+		c.Trivial = likelyTrivial(name, h.File)
+	}
+	c.Macro = len(hits) == 0 || allDefine
+	c.NonCallable = allNonCallable
+	c.Follow = !c.Macro && !c.NonCallable && !c.Trivial && !c.NotVisible
+	return c
+}
+
+// ownStatic は hits のうち、callerRel にある static の関数の定義の番号を返す。無ければ -1。
+func ownStatic(e *Engine, hits []Def, callerRel string) int {
+	for i, h := range hits {
+		if h.Kind != "func" {
+			continue
+		}
+		abs := e.Abs(h.File)
+		if exactFile(e.Rel(abs), callerRel) && isStaticDef(abs, h.Line) {
+			return i
+		}
+	}
+	return -1
+}
+
+// visibleAlt は hits のうち skip 以外で、callerRel から見える関数の定義の一番近いものの
+// 番号を返す。無ければ -1。
+func (e *Engine) visibleAlt(ctx context.Context, hits []Def, skip int, callerRel string) int {
+	alt, score := -1, 0
+	for i, h := range hits {
+		if i == skip || h.Kind != "func" {
+			continue
+		}
+		if vis, _ := e.defVisible(ctx, h.File, h.Line, callerRel); vis == visNo {
+			continue
+		}
+		if s := rankDef(h.Kind, h.File, callerRel); alt < 0 || s > score {
+			alt, score = i, s
+		}
+	}
+	return alt
+}
+
+// expandCallee は1件の呼び出し先から更に下へ辿る。
+func (e *Engine) expandCallee(ctx context.Context, c *Callee, maxDepth, cur int, visited map[string]bool, o CalleesOptions) {
+	switch {
+	case cur >= maxDepth:
+		c.Stop = "depth"
+		return
+	case c.Macro || c.NonCallable:
+		c.Stop = "not_a_function"
+		return
+	case c.Trivial:
+		c.Stop = "trivial"
+		return
+	case c.Def == nil:
+		c.Stop = "no_definition"
+		return
+	case c.NotVisible:
+		// 呼び出しから見えない定義の中を、呼び出し先として並べない
+		c.Stop = "not_visible"
+		return
+	}
+	key := c.Name + "@" + c.Def.File
+	if visited[key] {
+		c.Stop = "visited"
+		return
+	}
+	visited[key] = true
+	sub, _, _, err := e.calleeLevel(ctx, e.Abs(c.Def.File), c.Def.Line, 0, c.Name, o, nil, false)
+	if err != nil {
+		c.Stop = "unreadable"
+		return
+	}
+	c.Children = sub.direct
+	c.Indirect = sub.indirect
+	for i := range c.Children {
+		e.expandCallee(ctx, &c.Children[i], maxDepth, cur+1, visited, o)
+	}
+}
+
+func (e *Engine) attachPreviews(cs []Callee, n int) {
+	for i := range cs {
+		c := &cs[i]
+		if c.Follow && c.Kind == "func" && c.Def != nil {
+			if body, _, _, err := search.ExtractFuncBody(e.Abs(c.Def.File), c.Def.Line); err == nil {
+				lines := strings.Split(body, "\n")
+				if len(lines) > n {
+					lines = lines[:n]
+				}
+				c.Preview = strings.Join(lines, "\n")
+			}
+		}
+		if len(c.Children) > 0 {
+			e.attachPreviews(c.Children, n)
+		}
+	}
+}
+
+// ---- path ----
+
+const (
+	pathDefaultDepth = 4
+	pathMaxDepth     = 10 // --depth で指せる深さの上限
+	// pathDeepDepth は関数ポインタも辿る探索の深さ。訪れる数と時間の上限の中で、--depth
+	// より深くても探す（postgres の exec_simple_query から ExecSeqScan までは 8 段）
+	pathDeepDepth    = 10
+	pathCallerFanout = 60 // 1関数あたりに辿る呼び出し元の上限
+	pathCalleeFanout = 40 // 同、呼び出し先（マクロと汎用品は数えない）
+	pathVisitBudget  = 400
+	pathTimeBudget   = 20 * time.Second // 1照会に数百 ms かかるので、数の上限だけでは待たされ過ぎる
+)
+
+// Step は経路の1段。File と CallLine は「次の関数を呼んでいる位置」。
+type Step struct {
+	Func     string `json:"func"`
+	File     string `json:"file,omitempty"`
+	CallLine int    `json:"call_line,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Cond     *Cond  `json:"cond,omitempty"` // 呼び出しの行を囲む #if
+	// Via は、次の関数を関数ポインタを通して呼んでいること（".read" はメンバー、
+	// "fp" は関数の中のポインタ）。その行き先は、入れている所から引いたもの
+	Via string `json:"via,omitempty"`
+	// Confidence はこの段（この関数から次の関数へ）の確かさ。Why は high でない理由
+	Confidence string `json:"confidence,omitempty"`
+	Why        string `json:"why,omitempty"`
+	// untyped は、関数ポインタのメンバーを型を確かめずに名前だけでつないだ段（rankPath が見る）
+	untyped bool
+}
+
+type PathResult struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Found bool   `json:"found"`
+	Path  []Step `json:"path"`
+	// Confidence は経路の確かさ（一番弱い段のもの）。Weakest はその段の番号（1 始まり）
+	Confidence string `json:"confidence,omitempty"`
+	Weakest    int    `json:"weakest,omitempty"`
+	Hops       int    `json:"hops"`
+	Visited    int    `json:"visited"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	// ViaPointers は、直接の呼び出しだけでは届かず、関数ポインタ（メンバー、ローカル、
+	// 引数に入れている関数）を辿って見つけた経路であること
+	ViaPointers bool `json:"via_pointers,omitempty"`
+	// Boundaries は、経路が見つからなかったとき、静的に辿れる呼び出しが関数ポインタで
+	// 途切れた所（そこから先は targets で行き先を引く）
+	Boundaries []Boundary `json:"boundaries,omitempty"`
+	// CompiledOut はビルドの設定で切れているとして辿らなかった呼び出しの数
+	CompiledOut int    `json:"compiled_out,omitempty"`
+	Hint        string `json:"hint,omitempty"`
+}
+
+// Boundary は関数ポインタを通す呼び出し1つ（静的な経路が途切れる所）。
+type Boundary struct {
+	Func   string `json:"func"`
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Member string `json:"member"`
+	Text   string `json:"text,omitempty"`
+}
+
+type pathEdge struct {
+	peer     string
+	file     string
+	callLine int
+	text     string
+	peerFile string // peer の定義のファイル（分かれば）
+	via      string // 関数ポインタを通す呼び出しなら、その名前（".read"、"fp"）
+	untyped  bool   // メンバーの持ち主の型を確かめずに、名前だけでつないだ
+}
+
+const (
+	pathPointerLookups = 16 // 関数ポインタの行き先を引く回数の上限（1 回が重い）
+	pathPointerFanout  = 8  // 1 つの呼び出しから辿る行き先の上限
+	pathBoundaryMax    = 10
+	pathPointerFront   = 40 // 関数ポインタも辿るとき、1 段で下へ展開する関数の数
+)
+
+// Path は from から to へ届く呼び出しの経路を1本だけ返す。
+//
+// まず直接の呼び出しだけで探し、見つからなければ関数ポインタ（構造体のメンバー、
+// 関数の中のポインタ）に入れている関数も辿って探し直す。それでも無ければ、関数
+// ポインタを通す呼び出しのうち、行き先を引けずに途切れた所を返す。
+//
+// ビルドの設定があれば、設定で切れている呼び出しは段に使わない。
+func (e *Engine) Path(ctx context.Context, from, to string, maxDepth int, dir string) (PathResult, error) {
+	// 取り込みの閉包の印は、この問い合わせの中では 1 回だけ確かめる（visibility.go）
+	ctx = withVisScope(ctx)
+	return e.pathAvoiding(ctx, from, to, maxDepth, dir, nil)
+}
+
+// pathAvoiding は Path と同じ探索を、avoid の関数を通らずに行う（PathAll が 2 本目以降を探す）。
+// ビルドの設定があれば、設定で切れている呼び出しは段に使わない。
+func (e *Engine) pathAvoiding(ctx context.Context, from, to string, maxDepth int, dir string, avoid map[string]bool) (PathResult, error) {
+	ctx = e.withOnlyBuilt(ctx)
+	res, err := e.path(ctx, from, to, maxDepth, dir, avoid)
+	if n := droppedBuilt(ctx); n > 0 {
+		res.CompiledOut = n
+		if !res.Found {
+			h := strconv.Itoa(n) + " call(s) compiled out by the profile were not followed"
+			if res.Hint != "" {
+				h = res.Hint + "; " + h
+			}
+			res.Hint = h
+		}
+	}
+	return res, err
+}
+
+func (e *Engine) path(ctx context.Context, from, to string, maxDepth int, dir string, avoid map[string]bool) (PathResult, error) {
+	// 2 回の探索はそれぞれ 20 秒まで。合わせても 30 秒で止める（2 回目が新しく 20 秒を
+	// 使うと、1 つの問いに 40 秒かかる）
+	ctx, cancel := context.WithTimeout(ctx, pathTimeBudget*3/2)
+	defer cancel()
+	ps := newPathState()
+	ps.avoid = avoid
+	res, err := e.pathSearch(ctx, ps, from, to, maxDepth, dir, false)
+	if err != nil || res.Found || ctx.Err() != nil {
+		return res, err
+	}
+	// 関数ポインタを通す呼び出しは上（呼び出し元の側）からは辿れないので、下からの
+	// 展開に段を使えるよう深く探す（訪れる数と時間の上限は同じ）
+	if maxDepth <= 0 {
+		maxDepth = pathDefaultDepth
+	}
+	again, err := e.pathSearch(ctx, ps, from, to, max(maxDepth+2, pathDeepDepth), dir, true)
+	if err != nil {
+		return res, err
+	}
+	if again.Found {
+		// 2 回目は深さも 2 段深く探すので、ポインタを使わない長い経路が見つかることもある
+		for _, st := range again.Path {
+			if st.Via != "" {
+				again.ViaPointers = true
+			}
+		}
+		if !again.ViaPointers && again.Hops > maxDepth {
+			again.Hint = "this chain is longer than --depth " + strconv.Itoa(maxDepth) + " (it was found by searching deeper)"
+		}
+		return again, nil
+	}
+	res.Truncated = res.Truncated || again.Truncated
+	res.Visited += again.Visited
+	// 途切れた所は、2 回目に行き先を引けなかった呼び出し。1 回目に途切れた所でも、2 回目に
+	// 越えたもの（行き先を引けたもの）は言わない
+	res.Boundaries = ps.bounds
+	if len(res.Boundaries) > 0 {
+		res.Hint = "no call chain within the depth, even through the function pointers it could resolve; it could not follow the function-pointer calls below: run `targets FILE:LINE` on them"
+	} else if again.Hint != "" {
+		res.Hint = again.Hint
+	}
+	return res, nil
+}
+
+// Path は from から to へ届く呼び出しの経路を1本だけ返す。
+//
+// 深さ付きの callers / callees は部分木を丸ごと返すので、1本知りたいだけでも
+// 数百件を読むことになる。両端から同時に探し（from からは呼び出し先、to からは
+// 呼び出し元）、毎回小さい方の前線を伸ばして真ん中で出会わせる。よく呼ばれる
+// 関数を to にしても、分岐の数は積ではなく和で済む。
+func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string, maxDepth int, dir string, withPtr bool) (PathResult, error) {
+	res := PathResult{From: from, To: to, Path: []Step{}}
+	pm := newPathMeet()
+	viaPtr := map[string]bool{} // 関数ポインタを通して見つけた関数
+	if from == "" || to == "" {
+		return res, errors.New("pass two function names: path FROM TO (for the layout of a directory use `structure`)")
+	}
+	if maxDepth <= 0 {
+		maxDepth = pathDefaultDepth
+	}
+	limit := pathMaxDepth
+	if withPtr {
+		limit = max(pathMaxDepth+2, pathDeepDepth)
+	}
+	maxDepth = clamp(maxDepth, 1, limit)
+	// 端は `name@file` でも指せる。たどった関数ごとに定義のファイルを持ち回り、
+	// 同じ名前の別のファイルの static を経路に混ぜない
+	fromName, fromFile := splitQualified(from)
+	toName, toFile := splitQualified(to)
+	res.From, res.To = fromName, toName
+	if withPtr {
+		e.goalMembers(ctx, pm, toName, toName+"@"+toFile, dir)
+	}
+	// 前線と控えは `名前@定義のファイル` で持つ（ファイルが分からなければ `名前@`）。名前だけで
+	// 持つと、別のファイルの同じ名前の static を見た後で、本物の段を「もう見た」と捨てる
+	compatible := func(a, b string) bool { return a == "" || b == "" || sameFile(a, b) }
+	keyOf := func(name, file string) string { return name + "@" + file }
+	fromKey, toKey := keyOf(fromName, fromFile), keyOf(toName, toFile)
+	// 同じ関数どうし（path F F）は再帰の問い。始まりのキーに印を付けて終わりと分け、
+	// 1 段以上で F に戻る経路を探す（印が無いと、始まりを「もう見た」として 0 段で終わる）
+	selfLoop := fromName == toName && compatible(fromFile, toFile)
+	if selfLoop {
+		fromKey += selfLoopMark
+	}
+	unmark := func(k string) string { return strings.TrimSuffix(k, selfLoopMark) }
+	down := map[string]pathEdge{} // 呼ばれる側 → 呼ぶ側
+	up := map[string]pathEdge{}   // 呼ぶ側 → 呼ばれる側
+	seenDown := map[string]bool{fromKey: true}
+	seenUp := map[string]bool{toKey: true}
+	downBy := map[string][]string{fromName: {fromKey}} // 名前 → 下から見つけたキー
+	upBy := map[string][]string{toName: {toKey}}
+	// meet は name の、file にある定義を、もう片側から見つけていればそのキーを返す
+	meet := func(by map[string][]string, name, file string) (string, bool) {
+		for _, k := range by[name] {
+			if _, f := splitQualified(unmark(k)); compatible(f, file) {
+				return k, true
+			}
+		}
+		return "", false
+	}
+	deadline := time.Now().Add(pathTimeBudget)
+	budgetLeft := func() bool { return res.Visited < pathVisitBudget && time.Now().Before(deadline) && ctx.Err() == nil }
+
+	// 両側とも段ごとに前線を持つ（cur は今の段の残り、next は次の段）。展開し終えた段の数の
+	// 和が maxDepth に届くまで伸ばす。関数ポインタも辿るときは、1 回に展開するのは前線の
+	// pathPointerFront 個までにし（関数ポインタの行き先で前線が大きくなる）、どちらを伸ばすかは
+	// それまでに使った時間の少ない側にする。上の 1 段（呼び出し元を引く）は下の 1 段より
+	// 重いので、数で比べると片側ばかり伸ばして段を使い切る
+	curDown, curUp := []string{fromKey}, []string{toKey}
+	var nextDown, nextUp []string
+	levelDown, levelUp := 0, 0
+	downDoneAt := -1   // 下を辿り尽くしたときの、上の段の数
+	exhausted := false // 片側を辿り尽くして止めた
+	var spentDown, spentUp time.Duration
+	// promote は今の段を展開し終えた側の、次の段を今の段にする
+	promoteDown := func() {
+		if len(curDown) > 0 {
+			return
+		}
+		// 直接の呼び出しで見つけた関数を先に展開する。関数ポインタの行き先は数が多く、
+		// それぞれの展開がまた重い問い合わせになるので、後に回す
+		sort.SliceStable(nextDown, func(i, j int) bool { return !viaPtr[nextDown[i]] && viaPtr[nextDown[j]] })
+		curDown, nextDown = nextDown, nil
+		levelDown++
+	}
+	promoteUp := func() {
+		if len(curUp) > 0 {
+			return
+		}
+		curUp, nextUp = nextUp, nil
+		levelUp++
+	}
+	take := func(cur *[]string) []string {
+		batch := *cur
+		if withPtr && len(batch) > pathPointerFront {
+			batch = batch[:pathPointerFront]
+		}
+		*cur = (*cur)[len(batch):]
+		return batch
+	}
+
+	for levelDown+levelUp < maxDepth {
+		// 直接の呼び出しだけなら、片側を辿り尽くした時点で、もう片側を伸ばしても出会わない
+		// （from から届く関数を全部見た、または to を呼ぶ関数を全部見た）。関数ポインタも
+		// 辿るときは、上だけが見る段（関数を値として入れた所）がある。それでも下を辿り尽くした
+		// 後に出会えるのは、下で見つけた関数が値として入れた関数の所だけなので、上はあと 1 段で
+		// やめる（届かない 2 つの間で、時間の上限まで上を広げない）
+		if withPtr {
+			if len(curDown) == 0 && downDoneAt < 0 {
+				downDoneAt = levelUp
+			}
+			if len(curUp) == 0 && len(curDown) == 0 || downDoneAt >= 0 && levelUp > downDoneAt {
+				exhausted = true
+				break
+			}
+		} else if len(curDown) == 0 || len(curUp) == 0 {
+			exhausted = true
+			break
+		}
+		if !budgetLeft() {
+			res.Truncated = true
+			break
+		}
+		var goDown bool
+		switch {
+		case len(curUp) == 0:
+			goDown = true
+		case len(curDown) == 0:
+			goDown = false
+		case withPtr:
+			goDown = spentDown <= spentUp
+		default:
+			goDown = len(curDown) <= len(curUp)
+		}
+		started := time.Now()
+		if goDown {
+			batch := take(&curDown)
+			if withPtr {
+				plain := make([]string, len(batch))
+				for i, k := range batch {
+					plain[i] = unmark(k)
+				}
+				e.prefetchStores(ctx, ps, plain, dir)
+			}
+			for _, key := range batch {
+				if !budgetLeft() {
+					res.Truncated = true
+					break
+				}
+				res.Visited++
+				name, file := splitQualified(unmark(key))
+				eds := e.pathExpandDown(ctx, ps, pm, name, file, dir, toName, &res.Truncated, withPtr)
+				for _, ed := range eds {
+					if e.onlyBuilt(ctx) && e.compiledOut(ctx, ed.file, ed.callLine) {
+						countDropped(ctx, 1)
+						continue
+					}
+					pk := keyOf(ed.peer, ed.peerFile)
+					if seenDown[pk] || ps.avoid[ed.peer] {
+						continue
+					}
+					seenDown[pk] = true
+					downBy[ed.peer] = append(downBy[ed.peer], pk)
+					down[pk] = pathEdge{peer: key, file: ed.file, callLine: ed.callLine, text: ed.text, via: ed.via, untyped: ed.untyped}
+					if uk, ok := meet(upBy, ed.peer, ed.peerFile); ok {
+						return e.rankPath(ctx, e.notePath(ctx, joinPath(res, fromKey, toKey, pk, uk, down, up))), nil
+					}
+					nextDown = append(nextDown, pk)
+					if ed.via != "" {
+						viaPtr[pk] = true
+					}
+				}
+			}
+			promoteDown()
+			spentDown += time.Since(started)
+			continue
+		}
+		// 呼び出し元は 1 つ引くのに数百 ms かかるので、前線の分をまとめて並列に引く
+		batch := take(&curUp)
+		fs := make([]ImpactFunc, len(batch))
+		for i, key := range batch {
+			fs[i].Func, fs[i].File = splitQualified(key)
+		}
+		looked := e.callerSitesMany(ctx, fs, dir)
+		for i, key := range batch {
+			res.Visited++
+			name := fs[i].Func
+			sites, truncated, err := looked[i].sites, looked[i].truncated, looked[i].err
+			if err != nil {
+				continue // 1関数の失敗で探索全体を止めない
+			}
+			if truncated || len(sites) > pathCallerFanout {
+				res.Truncated = true
+			}
+			if len(sites) > pathCallerFanout {
+				sites = sites[:pathCallerFanout]
+			}
+			// 呼び出し元の候補と、そこへの段の印（関数ポインタを通すなら空でない）
+			type upCand struct {
+				site search.CallSite
+				via  string
+			}
+			var cands []upCand
+			for _, s := range sites {
+				// `s->method->ssl3_enc->mac(...)` の ssl3_enc はメンバーで、同じ名前の関数ではない
+				if s.Indirect && !s.Table && onlyAsMember(s.Text, name) {
+					continue
+				}
+				// 関数ポインタのメンバーに入れている所なら、入れている表や関数ではなく、
+				// そのメンバーを通して呼んでいる所（型が合うもの）を呼び出し元にする。
+				// メンバーも控え、下から同じメンバーを通す呼び出しに出会えばつなぐ
+				if withPtr && (s.Table || s.Indirect) {
+					if slots := e.siteStores(ctx, s, name); len(slots) > 0 {
+						for _, sl := range slots {
+							dc, typeUnknown, ok := pm.addStore(sl.Member, sl.Struct, key)
+							if ok && !seenDown[key] {
+								down[key] = pathEdge{peer: dc.key, file: dc.file, callLine: dc.callLine, text: dc.text, via: "." + sl.Member, untyped: typeUnknown}
+								return e.rankPath(ctx, e.notePath(ctx, joinPath(res, fromKey, toKey, key, key, down, up))), nil
+							}
+							table := ""
+							if s.Table {
+								table = s.Func
+							}
+							for _, ms := range e.dropCompiledOut(ctx, e.pathMemberCallers(ctx, ps, sl, table)) {
+								cands = append(cands, upCand{site: ms, via: "." + sl.Member})
+							}
+						}
+						continue
+					}
+				}
+				// 表に入れている所と、関数を値として渡している所は呼び出しではない。
+				// 直接の呼び出しだけで探すときは辿らず、関数ポインタも辿るときは印を付ける
+				via := ""
+				switch {
+				case s.Table:
+					via = "table " + s.Func
+				case s.Indirect:
+					via = "pointer"
+				}
+				if via != "" && !withPtr {
+					continue
+				}
+				cands = append(cands, upCand{site: s, via: via})
+			}
+			for _, c := range cands {
+				s := c.site
+				// 呼び出し元の関数は、呼び出しのあるファイルで定義されている
+				ck := keyOf(s.Func, e.Rel(s.File))
+				if s.Func == "" || seenUp[ck] || ps.avoid[s.Func] {
+					continue
+				}
+				seenUp[ck] = true
+				upBy[s.Func] = append(upBy[s.Func], ck)
+				up[ck] = pathEdge{peer: key, file: e.Rel(s.File), callLine: s.CallLine, text: strings.TrimSpace(s.Text), via: c.via}
+				if dk, ok := meet(downBy, s.Func, e.Rel(s.File)); ok {
+					return e.rankPath(ctx, e.notePath(ctx, joinPath(res, fromKey, toKey, dk, ck, down, up))), nil
+				}
+				nextUp = append(nextUp, ck)
+			}
+		}
+		promoteUp()
+		spentUp += time.Since(started)
+	}
+	res.Hops = maxDepth
+	switch {
+	case selfLoop && budgetLeft() && !res.Truncated:
+		res.Hint = fromName + " does not reach itself through the calls it can read within the depth (no recursion seen); calls made by macros it cannot expand are not seen"
+	case !budgetLeft():
+		res.Truncated = true
+		res.Hint = "the search hit its budget before exhausting the graph, so a path may still exist; scope it with --dir, or raise --depth if the two are far apart"
+	case exhausted && len(curDown) == 0:
+		res.Hint = "every function " + fromName + " reaches through the calls it can read was searched, and " + toName + " is not among them"
+		if res.Truncated {
+			res.Hint += " (functions with many calls were followed only through their first " + strconv.Itoa(pathCalleeFanout) + ")"
+		}
+	case exhausted:
+		res.Hint = "every function that calls " + toName + " was searched, and " + fromName + " is not among them"
+	case res.Truncated:
+		res.Hint = "the search hit its budget before exhausting the graph, so a path may still exist; scope it with --dir, or raise --depth if the two are far apart"
+	default:
+		res.Hint = "no direct call chain within the depth; calls through function pointers or macros are invisible to a text-based engine"
+	}
+	return res, nil
+}
+
+// selfLoopMark は path F F で、始まりの F のキーに付ける印。
+const selfLoopMark = "#from"
+
+// joinPath は出会った所から両側を復元して from → to の一本道にする。
+// joinPath は、下から見つけた meetDown と上から見つけた meetUp（同じ関数。片方はファイルが
+// 分からないことがある）で両側の経路をつなぐ。キーは `名前@ファイル`。
+func joinPath(res PathResult, fromKey, toKey, meetDown, meetUp string, down, up map[string]pathEdge) PathResult {
+	var head []Step
+	for cur := meetDown; cur != fromKey; {
+		ed, ok := down[cur]
+		if !ok {
+			break
+		}
+		name, _ := splitQualified(ed.peer)
+		head = append([]Step{{Func: name, File: ed.file, CallLine: ed.callLine, Text: ed.text, Via: ed.via, untyped: ed.untyped}}, head...)
+		cur = ed.peer
+	}
+	var tail []Step
+	for cur := meetUp; cur != toKey; {
+		ed, ok := up[cur]
+		if !ok {
+			break
+		}
+		name, _ := splitQualified(cur)
+		tail = append(tail, Step{Func: name, File: ed.file, CallLine: ed.callLine, Text: ed.text, Via: ed.via, untyped: ed.untyped})
+		cur = ed.peer
+	}
+	res.Path = append(append(head, tail...), Step{Func: res.To})
+	res.Found = true
+	res.Hops = len(res.Path) - 1
+	return res
+}
+
+func clamp(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// writtenBy は、file の line 行から始まる関数 fn が、関数形のマクロ fn を呼んで書かれた
+// もの（`DEFINE_RUN_ONCE_STATIC(ossl_init_base) {`）なら、マクロの最初の引数を返す。
+func (e *Engine) writtenBy(ctx context.Context, fn, file string, line int) string {
+	// 呼び出し元の 1 行ごとに引くので、名前ごとの答えを使い回す（索引を引くのは名前ごとに 1 回）
+	g := e.derivedGen()
+	isMacro, seen := e.funcMacros.Load(fn)
+	if !seen {
+		_, ok := funcLikeDefine(fn, e.indexDefs(ctx, fn))
+		isMacro = e.storeDerived(&e.funcMacros, g, fn, ok)
+	}
+	if !isMacro.(bool) {
+		return ""
+	}
+	lines, err := search.CachedLines(e.Abs(file))
+	if err != nil || line < 1 || line > len(lines) {
+		return ""
+	}
+	t := strings.TrimSpace(lines[line-1])
+	if !macroMade(fn, search.DefHit{Kind: "func", Text: t}) {
+		return ""
+	}
+	arg := t[strings.Index(t, "(")+1:]
+	if i := strings.IndexAny(arg, ",)"); i >= 0 {
+		arg = arg[:i]
+	}
+	return strings.TrimSpace(arg)
+}
+
+// pruneCallees は設定で切れている呼び出し先を、その下の段ごと落とす。
+func pruneCallees(ctx context.Context, cs []Callee) []Callee {
+	out := cs[:0]
+	for _, c := range cs {
+		if c.Cond != nil && c.Cond.Built == "no" {
+			countDropped(ctx, 1)
+			continue
+		}
+		c.Children = pruneCallees(ctx, c.Children)
+		out = append(out, c)
+	}
+	return out
+}

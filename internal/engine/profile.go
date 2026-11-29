@@ -1,0 +1,252 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+
+	"github.com/Taka-S-dev/ctrail/internal/search"
+)
+
+// ビルドの設定（profile）: このビルドで何が定義されるか。渡されると、一覧の行を囲む
+// #if を評価し、偽と決まる行に「設定では切れている」と添える（only-built なら落とす）。
+// 設定に書かれていない名前は分からないままにし、偽とはみなさない。
+//
+// 設定は問い合わせごとに ctx で渡す（MCP では 1 つの Engine を同時に使うので、
+// Engine に持たせると問い合わせどうしで混ざる）。渡されなければ、ツリーの
+// .ctrail/config.json の "profile" を使う。
+
+// ProfileSpec は問い合わせに渡すビルドの設定の指定。
+type ProfileSpec struct {
+	Defines []string // NAME または NAME=VALUE
+	Undefs  []string
+	Configs []string // .config か #define の並んだヘッダー（root からの相対でもよい）
+	// NoDefault は config.json の既定の設定を使わない
+	NoDefault bool
+	// OnlyBuilt は設定で切れている行を答えから落とす
+	OnlyBuilt bool
+}
+
+func (s ProfileSpec) empty() bool {
+	return len(s.Defines) == 0 && len(s.Undefs) == 0 && len(s.Configs) == 0
+}
+
+type profileKey struct{}
+
+type profileCtx struct {
+	p         *search.Profile // nil なら設定なし
+	onlyBuilt bool
+	dropped   *atomic.Int64 // 切れているとして落とした行の数
+}
+
+// configProfile は config.json に書く既定の設定。
+type configProfile struct {
+	Config []string `json:"config"`
+	Define []string `json:"define"`
+	Undef  []string `json:"undef"`
+}
+
+// defaultProfile は config.json の "profile" から作る設定（書かれていなければ nil）。
+func (e *Engine) defaultProfile() (*search.Profile, error) {
+	e.profOnce.Do(func() {
+		var cfg struct {
+			Profile *configProfile `json:"profile"`
+		}
+		data, err := os.ReadFile(filepath.Join(search.StateDir(e.Root), "config.json"))
+		if err != nil {
+			return
+		}
+		if err := json.Unmarshal(data, &cfg); err != nil || cfg.Profile == nil {
+			return
+		}
+		p := search.NewProfile()
+		e.profErr = e.addToProfile(p, ProfileSpec{Defines: cfg.Profile.Define, Undefs: cfg.Profile.Undef, Configs: cfg.Profile.Config})
+		if e.profErr != nil {
+			e.profErr = errors.New(".ctrail/config.json profile: " + e.profErr.Error())
+			return
+		}
+		if !p.Empty() {
+			p.Sources = append([]string{"default from .ctrail/config.json"}, p.Sources...)
+			e.defProfile = p
+		}
+	})
+	return e.defProfile, e.profErr
+}
+
+// addToProfile は設定ファイル、--define、--undef の順に足す（後のものが勝つ）。
+func (e *Engine) addToProfile(p *search.Profile, s ProfileSpec) error {
+	for _, f := range s.Configs {
+		if strings.TrimSpace(f) == "" {
+			continue
+		}
+		if err := p.LoadConfigFile(e.Abs(f), e.Rel(e.Abs(f))); err != nil {
+			return err
+		}
+	}
+	for _, d := range s.Defines {
+		name, val, err := search.ParseDefineArg(d)
+		if err != nil {
+			return err
+		}
+		p.Define(name, val)
+	}
+	for _, u := range s.Undefs {
+		name, _, err := search.ParseDefineArg(u)
+		if err != nil {
+			return err
+		}
+		p.Undef(name)
+	}
+	if n := len(s.Defines) + len(s.Undefs); n > 0 {
+		p.Sources = append(p.Sources, strconv.Itoa(n)+" names from --define/--undef")
+	}
+	return nil
+}
+
+// WithProfile は問い合わせに使う設定を ctx に入れる。既定の設定（config.json）に
+// spec を足したもの。spec が空で既定も無ければ、設定なしのまま。
+func (e *Engine) WithProfile(ctx context.Context, s ProfileSpec) (context.Context, error) {
+	var base *search.Profile
+	if !s.NoDefault {
+		def, err := e.defaultProfile()
+		if err != nil {
+			return ctx, err
+		}
+		base = def
+	}
+	p := base
+	if !s.empty() {
+		if base != nil {
+			p = base.Clone()
+		} else {
+			p = search.NewProfile()
+		}
+		if err := e.addToProfile(p, s); err != nil {
+			return ctx, err
+		}
+	}
+	if p != nil && p.Empty() {
+		p = nil
+	}
+	return context.WithValue(ctx, profileKey{}, &profileCtx{p: p, onlyBuilt: s.OnlyBuilt, dropped: new(atomic.Int64)}), nil
+}
+
+// ActiveProfile は ctx の設定（渡されていなければ既定の設定）。無ければ nil。
+func (e *Engine) ActiveProfile(ctx context.Context) *search.Profile {
+	if pc, ok := ctx.Value(profileKey{}).(*profileCtx); ok {
+		return pc.p
+	}
+	p, _ := e.defaultProfile()
+	return p
+}
+
+func profileState(ctx context.Context) *profileCtx {
+	pc, _ := ctx.Value(profileKey{}).(*profileCtx)
+	return pc
+}
+
+// onlyBuilt は、設定で切れている行を落とすか（設定があるときだけ）。
+func (e *Engine) onlyBuilt(ctx context.Context) bool {
+	pc := profileState(ctx)
+	return pc != nil && pc.onlyBuilt && pc.p != nil
+}
+
+// withOnlyBuilt は、設定があれば、切れている行を落とす ctx にする（path が使う）。
+func (e *Engine) withOnlyBuilt(ctx context.Context) context.Context {
+	p := e.ActiveProfile(ctx)
+	if p == nil {
+		return ctx
+	}
+	pc := &profileCtx{p: p, onlyBuilt: true, dropped: new(atomic.Int64)}
+	if old := profileState(ctx); old != nil {
+		pc.dropped = old.dropped
+	}
+	return context.WithValue(ctx, profileKey{}, pc)
+}
+
+// compiledOut は file の line 行が、設定では偽と決まる #if の中にあるか。
+func (e *Engine) compiledOut(ctx context.Context, file string, line int) bool {
+	p := e.ActiveProfile(ctx)
+	if p == nil || file == "" || line < 1 {
+		return false
+	}
+	le, err := p.EvalLine(e.Abs(file), line)
+	return err == nil && le.State == search.TriFalse
+}
+
+// countDropped は切れているとして落とした行を数える。
+func countDropped(ctx context.Context, n int) {
+	if pc := profileState(ctx); pc != nil && n > 0 {
+		pc.dropped.Add(int64(n))
+	}
+}
+
+// droppedBuilt は、この問い合わせで切れているとして落とした行の数。
+func droppedBuilt(ctx context.Context) int {
+	if pc := profileState(ctx); pc != nil {
+		return int(pc.dropped.Load())
+	}
+	return 0
+}
+
+// dropCompiledOut は only-built のとき、設定で切れている呼び出しの行を落とす。
+func (e *Engine) dropCompiledOut(ctx context.Context, sites []search.CallSite) []search.CallSite {
+	if !e.onlyBuilt(ctx) {
+		return sites
+	}
+	out := sites[:0:0]
+	for _, s := range sites {
+		// 関数ごとに 1 件へまとめた呼び出しは、ほかの行（More）も見る。最初の行が
+		// 切れていても、残る行があればその行を代わりにする
+		var lines []int
+		for _, l := range append([]int{s.CallLine}, s.More...) {
+			if !e.compiledOut(ctx, s.File, l) {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) == 0 {
+			countDropped(ctx, 1) // 数えるのは行（関数）ごと。まとめた呼び出しの数ではない
+			continue
+		}
+		if lines[0] != s.CallLine {
+			s.CallLine = lines[0]
+			if src, err := search.CachedLines(s.File); err == nil && s.CallLine <= len(src) {
+				s.Text = src[s.CallLine-1]
+			}
+		}
+		s.More = lines[1:]
+		if len(s.More) == 0 {
+			s.More = nil
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// builtNote は設定での評価を、行に添える形にする。
+func builtNote(p *search.Profile, le search.LineEval) (string, []string) {
+	var by []string
+	for _, n := range le.Names {
+		by = append(by, p.Describe(n))
+	}
+	switch le.State {
+	case search.TriTrue:
+		return "yes", by
+	case search.TriFalse:
+		return "no", by
+	}
+	return "unknown", by
+}
+
+// ProfileHint は only-built で落とした行の数を言う（落としていなければ空）。
+func ProfileHint(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n) + " row(s) compiled out by the profile were left out (only-built)"
+}

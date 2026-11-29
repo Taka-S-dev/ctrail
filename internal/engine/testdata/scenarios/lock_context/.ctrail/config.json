@@ -1,0 +1,6 @@
+{
+  "locks": [
+    {"func": "dev_grab", "op": "acquire", "class": "dev"},
+    {"func": "dev_drop", "op": "release", "class": "dev"}
+  ]
+}

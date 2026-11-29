@@ -1,0 +1,31 @@
+# いったん全部止めて、プロジェクトのパスだけ戻す（新しい場所は行を足す）
+*
+!/.gitattributes
+!/.gitignore
+!/LICENSE
+!/README.md
+!/README.ja.md
+!/go.mod
+!/go.sum
+!/main.go
+!/docs/
+!/docs/DESIGN.md
+!/internal/
+!/internal/**
+!/skills/
+!/skills/**
+
+# 戻したパスの中でも入れないもの: 索引と、機密やローカルの設定
+GTAGS
+GRTAGS
+GPATH
+tags
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+secrets.*
+credentials.*
+.claude/

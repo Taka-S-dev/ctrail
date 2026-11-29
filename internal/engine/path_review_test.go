@@ -1,0 +1,44 @@
+package engine
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/Taka-S-dev/ctrail/internal/search"
+)
+
+func TestPathKeysFunctionsByFile(t *testing.T) {
+	if !search.GtagsInPath() {
+		t.Skip("gtags is not installed")
+	}
+	if _, _, ok := findCtagsBin(); !ok {
+		t.Skip("ctags is not installed")
+	}
+	e, _ := scenarioTree(t, filepath.Join("testdata", "scenarios", "path_static_name"))
+	ctx := context.Background()
+	// a.c の static helper を見た後でも、b.c の helper を通る 3 段の経路が深さ 3 で見つかる
+	r, err := e.pathSearch(ctx, newPathState(), "from", "to", 3, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Found || r.Hops != 3 {
+		t.Errorf("from -> to within depth 3: found=%v hops=%d path=%+v", r.Found, r.Hops, r.Path)
+	}
+	// 直接の呼び出しだけの 5 段は、深くして見つけても「関数ポインタを通した」と言わない
+	p, err := e.Path(ctx, "f1", "f6", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Found || p.ViaPointers {
+		t.Errorf("f1 -> f6: found=%v via pointers=%v hint=%q", p.Found, p.ViaPointers, p.Hint)
+	}
+	// impact --limit は、1 段目（直接使う関数が 12）でも上限で切り、切ったことを言う
+	im, err := e.Impact(ctx, ImpactOptions{Word: "to", Depth: 3, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if im.Total > 5 || !im.Truncated {
+		t.Errorf("impact to --limit 5: total=%d truncated=%v", im.Total, im.Truncated)
+	}
+}

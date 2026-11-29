@@ -1,0 +1,2 @@
+CFLAGS += -DUSE_FAST -DHAVE_ZLIB
+all: g.o

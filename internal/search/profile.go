@@ -1,0 +1,219 @@
+package search
+
+import (
+	"fmt"
+	"hash/fnv"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Profile はビルドの設定: どの名前が定義され、どの名前が定義されないか。
+// 書かれていない名前は分からない（Closed のときだけ定義されないとみなす）。
+//
+// 読める形は 3 つ。--define / --undef で 1 つずつ、Linux の .config
+// （CONFIG_X=y / m / "文字列" / 数、`# CONFIG_X is not set`）、#define の並んだ
+// ヘッダー（autoconf.h、pg_config.h。`/* #undef X */` は定義されない印）。
+// Kconfig の select / depends on は辿らない。.config に書かれた値だけを使う。
+type Profile struct {
+	macros map[string]macroDef
+	// Closed は書かれていない名前を定義されないとみなす（2 値の評価。テストと古い呼び出し）
+	Closed bool
+	// Sources は設定の出どころ（読んだファイル、--define の数など）。答えに添える
+	Sources []string
+
+	keyOnce sync.Once
+	key     string
+}
+
+// NewProfile は空の設定を作る。
+func NewProfile() *Profile { return &Profile{macros: map[string]macroDef{}} }
+
+// Define は name を value として定義する（値が空なら 1。-D と同じ）。
+func (p *Profile) Define(name, value string) {
+	if value == "" {
+		value = "1"
+	}
+	p.macros[name] = macroDef{state: 1, value: value}
+}
+
+// defineRaw は値を書き換えずに定義する（ヘッダーの `#define X` は値が空のまま）。
+func (p *Profile) defineRaw(name, value string) {
+	p.macros[name] = macroDef{state: 1, value: value}
+}
+
+// Undef は name を定義されないものにする。
+func (p *Profile) Undef(name string) { p.macros[name] = macroDef{state: -1} }
+
+// Len は設定に書かれた名前の数。
+func (p *Profile) Len() int { return len(p.macros) }
+
+// Empty は設定が何も言っていないか。
+func (p *Profile) Empty() bool { return p == nil || len(p.macros) == 0 }
+
+// Key は設定の中身から作る印。評価の控えを設定ごとに分けるのに使う。
+// 作った後で設定を書き換えないこと。
+func (p *Profile) Key() string {
+	p.keyOnce.Do(func() {
+		names := make([]string, 0, len(p.macros))
+		for n := range p.macros {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		h := fnv.New64a()
+		if p.Closed {
+			h.Write([]byte("closed\n"))
+		}
+		for _, n := range names {
+			d := p.macros[n]
+			fmt.Fprintf(h, "%s\x00%d\x00%s\n", n, d.state, d.value)
+		}
+		p.key = strconv.FormatUint(h.Sum64(), 16)
+	})
+	return p.key
+}
+
+// Describe は名前の設定での値を短く言う（"X=1"、"X undefined"、"X not given"）。
+func (p *Profile) Describe(name string) string {
+	d, ok := p.macros[name]
+	switch {
+	case !ok && p.Closed, ok && d.state == -1:
+		return name + " undefined"
+	case !ok:
+		return name + " not given"
+	case d.value == "":
+		return name + " defined"
+	}
+	return name + "=" + d.value
+}
+
+// Known は名前が設定に書かれているか。
+func (p *Profile) Known(name string) bool {
+	_, ok := p.macros[name]
+	return ok
+}
+
+// Clone は設定を写す（既定の設定に足すとき、元を変えないため）。
+func (p *Profile) Clone() *Profile {
+	q := NewProfile()
+	q.Closed = p.Closed
+	for k, v := range p.macros {
+		q.macros[k] = v
+	}
+	q.Sources = append([]string(nil), p.Sources...)
+	return q
+}
+
+// ParseDefineArg は --define の値 NAME[=VALUE] を分ける。
+func ParseDefineArg(s string) (string, string, error) {
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "-D"))
+	name, value := s, ""
+	if i := strings.Index(s, "="); i >= 0 {
+		name, value = s[:i], s[i+1:]
+	}
+	if !reMacroName.MatchString(name) {
+		return "", "", fmt.Errorf("not a macro name: %q (want NAME or NAME=VALUE)", s)
+	}
+	return name, value, nil
+}
+
+var reMacroName = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+
+var (
+	reKconfigSet   = regexp.MustCompile(`^(CONFIG_\w+)=(.*)$`)
+	reKconfigUnset = regexp.MustCompile(`^#\s*(CONFIG_\w+) is not set\s*$`)
+	reHeaderUndef  = regexp.MustCompile(`^/\*\s*#\s*undef\s+([A-Za-z_]\w*)\s*\*/\s*$`)
+)
+
+// LoadConfigFile は .config か #define のヘッダーを読んで設定に足す。
+// どちらの形かは行の書き方で決める（1 つのファイルに両方あってもよい）。
+// name は答えに出す名前（空なら path）。
+func (p *Profile) LoadConfigFile(path, name string) error {
+	if name == "" {
+		name = path
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	n := p.loadConfigText(string(toUTF8(b)))
+	if n == 0 {
+		return fmt.Errorf("%s: no CONFIG_X=..., # CONFIG_X is not set, #define or #undef lines", name)
+	}
+	p.Sources = append(p.Sources, fmt.Sprintf("%s (%d names)", name, n))
+	return nil
+}
+
+// loadConfigText は設定の文章を読み、読めた名前の数を返す。
+func (p *Profile) loadConfigText(text string) int {
+	n := 0
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" {
+			continue
+		}
+		if m := reKconfigUnset.FindStringSubmatch(t); m != nil {
+			p.Undef(m[1])
+			p.Undef(m[1] + "_MODULE")
+			n++
+			continue
+		}
+		if m := reKconfigSet.FindStringSubmatch(t); m != nil {
+			p.kconfigValue(m[1], strings.TrimSpace(m[2]))
+			n++
+			continue
+		}
+		if m := reHeaderUndef.FindStringSubmatch(t); m != nil {
+			p.Undef(m[1])
+			n++
+			continue
+		}
+		if !strings.HasPrefix(t, "#") {
+			continue
+		}
+		t, cut := joinDirective(lines, &i)
+		if cut {
+			continue // 長すぎる定義は使わない
+		}
+		body := strings.TrimSpace(stripDirectiveComment(t[1:]))
+		word, rest := directiveWord(body)
+		switch word {
+		case "define":
+			name, val := splitDefine(rest)
+			if name == "" || strings.HasPrefix(rest[len(name):], "(") {
+				continue // 関数形のマクロは #if の名前としては使わない
+			}
+			p.defineRaw(name, val)
+			n++
+		case "undef":
+			if name, _ := directiveWord(rest); name != "" {
+				p.Undef(name)
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// kconfigValue は .config の 1 行を、autoconf.h が作るのと同じ定義にする。
+// y は CONFIG_X が 1、m は CONFIG_X_MODULE が 1（CONFIG_X は定義されない）、
+// n は両方とも定義されない。文字列と数はそのままの値。
+func (p *Profile) kconfigValue(name, v string) {
+	switch v {
+	case "y":
+		p.Define(name, "1")
+		p.Undef(name + "_MODULE")
+	case "m":
+		p.Undef(name)
+		p.Define(name+"_MODULE", "1")
+	case "n", "":
+		p.Undef(name)
+		p.Undef(name + "_MODULE")
+	default:
+		p.defineRaw(name, v)
+	}
+}

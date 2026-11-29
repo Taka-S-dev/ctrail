@@ -1,0 +1,272 @@
+# ctrail
+
+[English](README.md) | 日本語
+
+gtags・ctags・ripgrep を通して C/C++ のコードを読む道具です。不具合の調査と影響範囲の
+調査のために、AI エージェントからも人の手からも使えます。Go の実行ファイル 1 つで、
+コマンドとしても、同じ問いを MCP のツールとしても使えます。
+
+```
+$ ctrail callers rx_parse --depth 3
+callers of rx_parse (gtags, depth 3)
+  rx_read  net/rx.c:15  call 17: int n = rx_parse(len);
+    handle  app/main.c:3  call 5: return rx_read(len);
+      main  app/main.c:8  call 10: handle(3);
+    rx_ops  net/rx.c:25  call 25: static struct ops rx_ops = { .read = rx_read };  [pointer table]
+      rx_dispatch  net/rx.c:27  call 29: return rx_ops.read(len);  [via pointer]
+
+$ ctrail impact RX_BUSY
+impact of RX_BUSY (define; net/rx.h:2): 4 function(s) in 3 level(s)
+depth 1: 1
+  rx_parse  net/rx.c:7  uses RX_BUSY at 11
+depth 2: 1
+  rx_read  net/rx.c:15  calls rx_parse at 17
+...
+```
+
+呼ばれたときだけ動きます。常駐せず、GUI もありません。出力は最初に読むための短い文章で、
+`--json` を付けると全部のデータが出ます。
+
+## 入れ方
+
+```sh
+go install github.com/Taka-S-dev/ctrail@latest
+```
+
+次のプログラムを呼ぶので、`PATH` に入れておきます。
+
+| プログラム | 使う所 | 無いとき |
+|---|---|---|
+| [ripgrep](https://github.com/BurntSushi/ripgrep)（`rg`） | テキスト検索、索引が無いときの代わり | テキスト検索が動かない |
+| [GNU Global](https://www.gnu.org/software/global/)（`gtags`、`global`） | 定義・呼び出し元・参照・構造の地図 | 文字で探す遅い方法になり、呼び出し元の一覧に上限が付く |
+| [Universal Ctags](https://ctags.io/)（`ctags`） | シンボル名の検索、種類の判定、struct のメンバーと型 | `sym`・`members`・`value`・`hooks` が使えない。`typeof` と `targets` はメンバー（`a->b`）から struct へ辿れない。`enum` と定義は gtags か文字から引く |
+
+Windows なら `scoop install ripgrep global universal-ctags`。
+
+## 使い方
+
+```sh
+cd path/to/c-project
+ctrail status        # 索引があるか、古くないか
+ctrail index         # GTAGS と tags を作る（--update で gtags を差分更新）
+ctrail def ssl3_read_bytes
+ctrail callees ssl3_get_record
+ctrail path main rx_parse
+ctrail impact hand_state
+```
+
+| コマンド | 答えること |
+|---|---|
+| `status` | ルート、索引の有無と鮮度、次に何をすればよいか |
+| `index [--update]` | gtags と ctags の索引を作る・更新する |
+| `context NAME\|FILE:LINE` | 1 つの関数を 1 回で: シグネチャ、コメント、本体（長いものは要所だけ）、呼び出し先、関数ポインタの行き先、呼び出し元、型。途中で切った部分や引けなかった部分は、空ではなく partial・failed と示す（JSON の `sections`） |
+| `def NAME...` | 名前の定義の場所（gtags → ctags → rg）。関数の定義が先。`--at FILE:LINE` でその行での意味、`--info` でシグネチャとコメント |
+| `sym PATTERN` | 名前が正規表現に合うシンボル（`^` と `$` で端を固定できる） |
+| `search PATTERN` | テキスト検索（SJIS / EUC-JP も読む）。ヒットごとに囲む関数と `#if` を付ける |
+| `refs NAME` | 呼び出しに限らない全部の使用。メンバーとしての使用か変数としての使用かの印付き。`--assign` で書き込みだけ、`--read` で読みだけ、`--group value,func` で数える、`--type T` で 1 つの struct のメンバーだけ、`--receiver EXPR` で 1 つの受け手を通す使用だけ（`MyProc->x`）、`--global` で変数だけ |
+| `callers NAME` | 誰が呼んでいるか。上へ辿る（`--depth`）。関数ポインタの表とラッパーマクロも通す。`--arg N` で各呼び出しが渡す引数、`--held` で各呼び出しの所で持っているロック。関数ポインタの変数（フック）なら、それを通して呼んでいる所 |
+| `callees NAME\|FILE:LINE[-END]` | 何を呼んでいるか（行の範囲も可）。それぞれの定義と、その確かさ。関数ポインタを通す呼び出しには、届きうる関数を付ける |
+| `targets MEMBER\|FILE:LINE` | 関数ポインタのメンバーか変数を通る呼び出しが、どの関数に届きうるか |
+| `path FROM TO` | 2 つの関数の間の呼び出しの経路を 1 本（`--depth` は既定 4、最大 10）。要れば関数ポインタも通し、一番弱い段で確かさを示す。`--all` で違う経路をいくつか（`--max` は既定 3、最大 10） |
+| `impact NAME\|--diff FILE` | 変えたとき（または差分全体）の影響が届く所。使っている関数、その呼び出し元、と段ごとに。`--signature` で、関数のシグネチャを変えるときに直す所（宣言、引数の数付きの全部の呼び出し、関数を入れている所、型の合う関数ポインタ、マクロ） |
+| `body NAME\|FILE:LINE` | 名前か 1 つの行を囲む関数の全体。`--at` で switch の一部の case だけ |
+| `locks NAME\|FILE:LINE` | 関数が取るロックと放すロック、各呼び出しの所で持っているロック、ロックを持ったまま抜ける return、その道では取っていないロックを放す所 |
+| `exits NAME\|FILE:LINE` | 全部の `return` と `goto` とその条件、各ラベルの後の後片付け、確保（malloc・get・open・ロックなど）を放さずに抜けるかもしれない道。`--pair ACQ:REL` で組を足す |
+| `raises NAME\|FILE:LINE` | 呼び出し先を辿って届くエラーと異常終了の所（`--depth` は既定 2）を重さごとに（PANIC・BUG・abort・FATAL・ERROR・WARN・assert など）。それぞれに呼び出しの道筋 |
+| `hooks [DIR\|FILE]` | そこで宣言された関数の外の関数ポインタの変数と、それを通す呼び出し、入れる所、控える所の全部 |
+| `symbols FILE` | ファイルの中の関数と行の範囲。続けて struct・typedef・マクロ・大域変数・プロトタイプ |
+| `read FILE[:START[-END]]` | ファイルの一部（文字コードを直して） |
+| `logsite "TEXT"` | 貼り付けたログの行・エラーの文・書式の文字列から、それを出すソースの行へ。合う順に |
+| `ifdef FILE:LINE` | 行を囲む `#if`。ビルドの設定があれば、それぞれが有効か無効か決まらないか |
+| `states VAR` | 状態変数の遷移表（`--type T` で 1 つの struct のメンバーだけ） |
+| `members TYPE` | struct・union のメンバーを書かれた順に（typedef は辿る）。`#if`、ビット幅、配列の大きさ付き。`--layout` で各メンバーの位置と大きさの見積もり（`--abi lp64\|ilp32\|llp64`） |
+| `typeof FILE:LINE EXPR` | その行での `s->method` など（変数かメンバーの並び）の struct の型 |
+| `macro NAME...` | `#define` の整数の値と、途中で使ったマクロ。関数形式のマクロは引数と本体を出す |
+| `expand EXPR\|FILE:LINE` | 式か、行の文のマクロを、プリプロセッサと同じやり方で展開する（`--steps` で 1 段ずつ、`--use NAME=FILE[:LINE]` で複数の `#define` から 1 つを選ぶ）。`macro --expand` でも同じ |
+| `enum TYPE\|MEMBER` | enum のメンバーと値、`#if` の条件、コメント |
+| `value N` | N と等しい enum のメンバーと `#define`（`--prefix TLS_ST_` で 1 つの仲間に絞る） |
+| `includes FILE` / `includers FILE` | ファイルが `#include` しているもの／それを `#include` しているもの。ヘッダーを変えたときに届くソースまで（`includers --depth` は 30 まで） |
+| `unused [DIR\|FILE]` | 自分のファイルの中で使われていない static 関数（消し忘れ、登録し忘れのハンドラー）。`--global` で、ツリーのどこからも使われていない static でない関数 |
+| `cycles [DIR\|FILE]` | 再帰（自分や互いを呼び合う関数）を呼び出しの行と一緒に。`--includes` で `#include` の輪 |
+| `hubs [DIR\|FILE]` | 呼び出し元と呼び出し先の多い関数。`--headers` で、取り込むソースの多いヘッダー |
+| `structure [DIR]` | ツリーのどの部分がどの部分を参照しているか（先に `--build`）。`--depth N` で全体図をディレクトリの深さ N で畳む。`DIR --files` で DIR の中をファイルごとに並べる。`--from A --to B` で、`A>B` の 1 本を作っているシンボルを、定義の場所と使っているファイルと一緒に並べる |
+| `mcp` | 同じ問いを MCP のツールとして stdio で出す |
+
+一覧の各行には、いつ実行されるか（`[when case X; if !err]`）、どの `#if` の中か（フラグが
+ツリーのどこにも定義されなければ、たぶん有効か無効かも。ビルドの設定があれば、その答え）、同じ名前の定義が複数あるときは
+どれに届くかが付きます。`NAME@FILE` で、同じ名前の static 関数のうち 1 つを指せます。
+
+探せなかったとき（取り消し、時間切れ、正しくない正規表現、ripgrep の失敗）は、理由と
+ripgrep のエラー出力（4 KB まで）を出して終了コード 1 で終わります。空の答えは、いつも
+「見つからなかった」の意味です。上限で切った一覧はそう言います（JSON の `truncated`）。
+
+### C++ の修飾名
+
+`ns::foo`、`Class::method`、`::foo` は `def`・`body`・`callees`・`callers`・`context` で
+使えます。定義は ctags が記録する class・namespace・struct の囲みで選び（`def --json` の
+行の `scope`）、`NAME@FILE` も一緒に使えます。`callers` は別の囲みで書いた呼び出しを外して
+hint で数を言い、修飾の無い呼び出しは残します。`refs` は最後の名前だけで探し、囲みは
+確かめていないと言います。`w.draw()` のようなメンバーの呼び出しは `Widget::draw` の
+呼び出し元としては見えず、`callees` は `ns::foo(1)` を大域の `foo` とみなすことがあり、
+オーバーロード・テンプレート・演算子・デストラクタは区別しません。
+
+### ビルドの設定
+
+既定では `#if` の条件は示すだけです。ビルドで何を定義するかを渡すと、条件を評価します。
+
+```sh
+ctrail callers ext4_sync_fs --config .config            # Linux の .config
+ctrail refs MaxBackends --config src/include/pg_config.h # #define の並んだヘッダー
+ctrail path main foo --define USE_SSL --undef WIN32 --only-built
+```
+
+`--define NAME[=VALUE]` と `--undef NAME` は何度でも渡せます。`--config FILE` は Linux の
+`.config`（`y`、`CONFIG_X_MODULE` としての `m`、`is not set`、文字列と数）か、`#define` の
+並んだヘッダー（`autoconf.h`、`pg_config.h`。`/* #undef X */` も読む）を読みます。既定の設定は
+`.ctrail/config.json` に `{"profile": {"config": [...], "define": [...], "undef": [...]}}`
+と書きます。`--no-profile` で使わなくなります。
+
+各行には「built by the profile」（有効）・「compiled out by the profile」（無効）・「profile
+does not decide」（決まらない）が付きます（JSON の `built` は `yes`・`no`・`unknown`）。
+設定に無い名前は分からないままで、分からないものを偽とはみなしません。使うのは `callers`・
+`callees`・`path`（`--all` も）・`impact`（`--diff` も）・`refs`・`ifdef`・`expand`・`raises`・
+`exits`・`hooks` です。`--only-built` を付けると、`callers`・`callees`・`path`・`impact`・
+`refs` から無効な行を落とし、落とした数を言います。`path` は無効な呼び出しを決して通りません。
+`expand` は複数の `#define` から選ぶのに設定を使い、`raises`・`exits`・`hooks` は行に印を
+付けるだけです。MCP の入力は `defines`・`undefs`・`config`・`only_built`・`no_profile` です。
+
+`callers`・`callees`・`path`・`impact`・`states`・`includes`・`includers`（と `cycles`）は、
+`--format dot` か `--format mermaid`（MCP では `format`）で、文章の代わりにグラフの記述を
+出します。`path F F` は F から F へ戻る道を探すので、F が再帰するかが分かります。
+
+`--json` では、索引が古い間、オブジェクトの答えに `warnings` の欄が付きます（配列の答えは
+形を変えず、注意は stderr にも出ます）。DOT と Mermaid のグラフは、注意を `//` か `%%` の
+コメントの行にして終わります。`--max-chars` は 0（切らない）か 300 以上で、それより小さい
+値は断ります。
+
+ルートは、今のフォルダから上へ辿って最初に `GTAGS`・`tags`・`.ctrail` のどれかがある所で、
+どれも無いときだけ最初に `.git` がある所です。
+`--root DIR`（または環境変数 `CTRAIL_ROOT`）で選べます。出力のパスはルートからの相対で、
+渡す相対パスもルートから読みます。大文字と小文字だけが違うパスは、Windows と macOS では
+同じファイル、Linux では別のファイルです。
+
+## AI エージェントと使う
+
+コマンドとして: シェルを使えるエージェントは `ctrail` をそのまま呼べます。
+[skills/ctrail/SKILL.md](skills/ctrail/SKILL.md) に、どの問いにどのコマンドを使うか、
+答えをどこまで信じてよいかを書いてあります。エージェントのスキルのフォルダに写して使います。
+
+MCP サーバーとして（例: Claude Code では）:
+
+```sh
+claude mcp add ctrail -- ctrail mcp
+```
+
+ほかのクライアントでは、MCP の設定に:
+
+```json
+{ "mcpServers": { "ctrail": { "command": "ctrail", "args": ["mcp"] } } }
+```
+
+サーバーは起動したフォルダからルートを探します（`--root` でも指定できます）。ツールの名前は
+コマンドと同じで、`impact --diff` だけが `impact_diff` です。文章の答えは、hint の行を残して
+24,000 文字で切ります（`max_chars` で変えられます。300 以上で、索引の注意もその内に数えます。
+`json: true` なら全部のデータを返します）。探せなかったときは、空の答えではなくツールの
+エラーを返します。
+
+## 見えるもの・見えないもの
+
+- 呼び出しは、コンパイルせずにソースの中の名前で探します。関数ポインタ経由の呼び出しは、
+  メンバーやポインタの変数に名前で入れたもの、型の分かる表に位置で並べたもの、関数の中の
+  ポインタまで辿ります。ラッパーマクロ越しの呼び出しは 2 段まで辿ります。別の変数から
+  コピーしたポインタ、実行のときに組み立てる表、`##` で作る呼び出しは見えません。
+- 同じ名前の関数が複数あるとき、呼び出しがどれに届くかはリンケージで決めます（static は
+  そのファイルの中からだけ）。外部の定義が複数あるときは推測なので `?` を付けます。
+  `static` が名前の何行か上にあっても（属性、戻り値の型の行、コメントを挟んでも）static と
+  読みます。ヘッダーに定義した static 関数が確かな行き先になるのは、呼ぶ側のファイルが
+  そのヘッダーを取り込むのが見えるときだけで、そうでなければ候補です。数えるのは確かな
+  取り込みだけです。偽と決まる枝（`#if 0`、設定で偽になる枝）の中の `#include` は数えず、
+  分からない条件の中のもの、同じ名前のヘッダーから推測で選んだもの、辿りきれなかった
+  取り込みを通るものは、理由を付けて候補にとどめます。`includes` の一覧は条件に関わらず
+  全部の `#include` を並べます。`callees` も同じ規則で
+  見ます。定義が 1 つしか無くても、ほかのファイルの static や、呼ぶ側が取り込むのが見えない
+  ヘッダーの static なら、`low` にして辿りません（`not visible` と理由を付けます）。
+- `path` の確かさは、次の関数の定義がどれだけ絞れたかで、その呼び出しが実行されるかでは
+  ありません。経路はコードの上のつながりで、実行される証明ではありません。`low` には、
+  持ち主の型が分からないまま関数ポインタのメンバーを名前でつないだ段と、1 本の経路の
+  2 つの呼び出しが `#if X` と `#if !X` の中にあるものも入ります。
+- C/C++ のファイルは拡張子で見分け、どのコマンドでも同じです: ソースは `.c .cc .cpp .cxx
+  .c++`、ヘッダーは `.h .hh .hpp .hxx .h++`（大文字小文字は区別しない）、取り込みの断片の
+  `.inc .inl .ipp .tcc` は `#include` を読みますが、索引が古いかの判定には数えません。
+- `includes` と `includers` は、ツリーに同じ名前のファイルが複数あるヘッダーを、一番近い
+  ものに結びます。ビルドの `-I` の順では別のものになることがあるので、その結び付きは推測と
+  して示します（JSON の `guessed`。選ばなかった候補は `others`）。`/* */` のコメントの中の
+  `#include` は読みません。
+- `impact --diff` は、消したファイルと名前を変えたファイルも読みます（git と svn の差分）。
+  消したファイルの関数・マクロ・型は、残りのツリーで名前で探し、消した本体そのものはもう
+  読めないことを hint で言います（JSON の `deleted`・`renamed`）。
+- `#if` の条件は示し、渡されたビルドの設定に対してだけ評価します。評価ではそのファイルの
+  `#define`・`#undef`、`#elif`・`#else` の続き、`IS_ENABLED()` などを読みますが、ほかの
+  ヘッダーの `#define` と、Kconfig の `select`・`depends on` は辿りません。設定が言わない
+  ことは分からないままです。
+- `locks` と `exits` は、コンパイルせずに 1 つの関数の文字を順に、道ごとに読む推測で、
+  出力にもそう書きます。`locks` はロックを引数の文字で見分け（別名は追いません）、呼び出し先の
+  中で取るロックは名前がロックの呼び出しに見えるときだけ見え、ループは 1 回だけ回り、`#if` は
+  最初の側だけを読みます。`exits` は後ろへ戻る飛び先の道を見落とすことがあります。`raises` は
+  名前で辿れる呼び出し先（200 関数か 20 秒まで）の中のエラーの呼び出しを探します。関数ポインタの
+  先と、エラーを出す仕組みそのもの（`errstart`、`ERR_new`）の中へは進みません。
+- `members --layout` は自然な整列からの見積もりです（ビットフィールドは SysV、`llp64` では
+  MS の詰め方）。`packed` と `aligned(N)` は読みますが `#pragma pack` は読まず、`#if` は
+  それぞれ最初の側とみなします。大きさの分からないメンバーに当たるとそこで止め、理由を言います。
+- `expand` はツリーの `#define` で展開します。マクロに `#define` が複数あるときは、`#if` と
+  一緒に全部挙げ、使ったものに印を付けます。選ぶ順は、設定が残すもの、同じファイルのもの、
+  `#if` がたぶん無効でないもの、です。設定が無いときの選び方は推測で、`--use` で変えられます。
+  ツリーに `#define` の無いマクロ（システムのヘッダーの `INT_MAX` など）はそのまま残します。
+- `unused --global` には gtags の索引が要ります。入口の関数、外へ出す名前、`.def`・`.map`
+  などの書き出しのファイルに載る名前は、数だけ言って外します。アセンブラ、リンカーの
+  スクリプト、`##` でつなぐ名前、文字列の中の名前から使われるものは「maybe」として分けます。
+- `hooks` が見るのはツリーの中だけです。ツリーの外のプラグインがフックに入れる所は見えません。
+- `logsite` は、ログの文の決まった部分をソースの書式の文字列と突き合わせるだけで、
+  プログラムは動かしません。同じ文を出す所がたくさんあるときはそう言い、前後のログの行を
+  求めます。
+- `enum` と `value` には ctags の索引が要ります。ctags は `#define` の値を持たないので、
+  `--prefix` を付けないと、`value` が合わせるのは数をそのまま書いた `#define` だけです。
+- 型を作るマクロを戻り値に書いた関数（`STACK_OF(X509) *f(void)`）を、ctags も gtags も
+  マクロの名前の関数として載せます。`def STACK_OF` はそれでも `#define` を答え、`f` は
+  ctags の索引から見つけます。gtags だけのときは `f` は見つかりません。
+- ソースより古い索引は、古い行番号を指し、その後に足したコードを見落とします。`def` と
+  呼び出し元・参照の一覧は、索引の行を今のファイルと突き合わせ、同じ行が見つかればそこへ
+  動かします（`healed`）。索引が古い間は、索引に頼る答えの最後に、gtags と ctags のどちらが
+  古いかを言う注意が付きます（`status` はそれぞれの `freshness` を fresh・stale・unknown で
+  返します）。索引の行にもう関数が無いとき、`body`・`context`・`callees` はそのファイルで
+  名前から引き直し、それでも無ければ別の関数を読まずに、索引の更新を求めて失敗します。
+  後から足したコードを拾うには `ctrail index --update` が要ります。
+- 別のプロセスが作り直した索引には 1 秒ほどで、`ctrail index` で作り直したときはすぐに
+  答えが追い付きます。更新時刻が同じまま大きさの変わったファイルは読み直します。
+
+## 書き込むファイル
+
+- `index` を実行したとき、ルートに `GTAGS`・`GRTAGS`・`GPATH`・`tags`。
+- ルートの `.ctrail/` に派生キャッシュ（マクロ名の表、構造の地図）。中に `*` だけの
+  `.gitignore` を置くので git には載りません。いつ消しても構いません。
+- ユーザーのキャッシュフォルダ（Windows は `%LocalAppData%`、macOS は `~/Library/Caches`、
+  Linux は `~/.cache`）の `ctrail/` に、この PC で gtags をどう起動できるか（直接・ファイル
+  経由・bash 経由）の判定と、ルートごとに索引が最後に見たとき新しかったかの控え
+  （`stale-*.json`）。無くても動きます。いつ消しても構いません。
+- `.ctrail/config.json`（任意、利用者が書く）で、全部の問いからパスを外せます:
+  `{"exclude": ["third_party/", "build/"]}`。書き方は `.gitignore` と同じです。
+  同じファイルに、既定のビルドの設定（`"profile"`）と、`locks` に足すロックの関数（`"locks"`:
+  `[{"func": "my_lock", "op": "acquire"}, {"func": "my_unlock", "op": "release"}]`）も書けます。
+  このファイルが読めないか JSON として壊れているときは、除外なしで答えずに、コマンドも
+  MCP サーバーもエラーで止まります。
+
+ルートの外、ネットワークや装置のパス、リンクを通ってツリーの外へ出る所を指す索引の
+項目は無視し、開きません。ネットワークには何も送りません。
+
+## 設計
+
+作りとその理由: [docs/DESIGN.md](docs/DESIGN.md)。
+
+## ライセンス
+
+MIT
