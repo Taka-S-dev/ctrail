@@ -155,3 +155,23 @@ func TestTreeFilePath(t *testing.T) {
 		}
 	}
 }
+
+// ルートをリンク越しの字面で渡し、ツリーの中のリンクもその字面で書かれているとき、
+// ツリーの中として開く（macOS の一時フォルダ /var は /private/var のリンク）。
+func TestIndexedFileRootThroughLink(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real_root")
+	writeMkdir(t, filepath.Join(real, "src", "in.c"), "int in_fn(void);\n")
+	root := filepath.Join(base, "root_alias")
+	if !dirLink(real, root) || !dirLink(filepath.Join(root, "src"), filepath.Join(real, "src_link")) {
+		t.Skip("cannot create directory links here")
+	}
+	for rel, want := range map[string]bool{
+		"src/in.c":      true,
+		"src_link/in.c": true,
+	} {
+		if got := indexedFileInTree(root, filepath.Join(root, filepath.FromSlash(rel))); got != want {
+			t.Errorf("indexedFileInTree(%s) = %v, want %v", rel, got, want)
+		}
+	}
+}

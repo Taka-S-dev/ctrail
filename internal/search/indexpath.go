@@ -76,7 +76,7 @@ func indexedFileInTreeMemo(root, p string, memo dirVerdicts) bool {
 		missing := false
 		if rel, err := filepath.Rel(absRoot, dir); err == nil {
 			hops := 0
-			if d, m, ok := resolveUnder(rr, rr, splitRel(rel), &hops); ok {
+			if d, m, ok := resolveUnder(rr, absRoot, rr, splitRel(rel), &hops); ok {
 				rd, missing = d, m
 			}
 		}
@@ -89,7 +89,7 @@ func indexedFileInTreeMemo(root, p string, memo dirVerdicts) bool {
 		return false
 	}
 	hops := 0
-	_, _, ok := resolveUnder(rr, rd, []string{filepath.Base(p)}, &hops)
+	_, _, ok := resolveUnder(rr, absRoot, rd, []string{filepath.Base(p)}, &hops)
 	return ok
 }
 
@@ -104,8 +104,9 @@ func splitRel(rel string) []string {
 // resolveUnder は cur（リンクを解いた、rr の中のフォルダ）から comps を1段ずつ進み、
 // リンクを解いたパスを返す。リンクの先が UNC・デバイス・rr の外なら ok=false で、
 // その先には触らない。途中が存在しなければ、そこから先は開けないので字面のまま返し、
-// missing=true にする。
-func resolveUnder(rr, cur string, comps []string, hops *int) (resolved string, missing, ok bool) {
+// missing=true にする。alias は rr のリンクを解く前の字面（同じフォルダ）で、リンクの先が
+// その字面で書かれていても rr の中として扱う（macOS の /var は /private/var のリンク）。
+func resolveUnder(rr, alias, cur string, comps []string, hops *int) (resolved string, missing, ok bool) {
 	for i, c := range comps {
 		if c == "" || c == "." {
 			continue
@@ -146,6 +147,11 @@ func resolveUnder(rr, cur string, comps []string, hops *int) (resolved string, m
 			target = filepath.Join(cur, target)
 		}
 		target = filepath.Clean(target)
+		if alias != rr && !pathWithin(rr, target) && pathWithin(alias, target) {
+			if rel, err := filepath.Rel(alias, target); err == nil {
+				target = filepath.Join(rr, rel)
+			}
+		}
 		if isUNCOrDevicePath(target) || !pathWithin(rr, target) {
 			return "", false, false
 		}
@@ -154,7 +160,7 @@ func resolveUnder(rr, cur string, comps []string, hops *int) (resolved string, m
 		if err != nil {
 			return "", false, false
 		}
-		r, m, ok := resolveUnder(rr, rr, splitRel(rel), hops)
+		r, m, ok := resolveUnder(rr, alias, rr, splitRel(rel), hops)
 		if !ok {
 			return "", false, false
 		}
