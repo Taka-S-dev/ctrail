@@ -44,7 +44,7 @@ It calls these programs, so put them on `PATH`:
 | [GNU Global](https://www.gnu.org/software/global/) (`gtags`, `global`) | definitions, callers, references, structure map | slower text-based fallbacks, capped caller lists |
 | [Universal Ctags](https://ctags.io/) (`ctags`) | symbol name search, kinds, struct members and types | no `sym`, `members`, `value` or `hooks`; `typeof` and `targets` cannot follow a member (`a->b`) to its struct; `enum` and definitions come from gtags or text |
 
-On Windows: `scoop install ripgrep global universal-ctags`.
+On Windows: `scoop bucket add extras`, then `scoop install ripgrep global universal-ctags`.
 
 ## Use
 

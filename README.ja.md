@@ -45,7 +45,7 @@ go install github.com/Taka-S-dev/ctrail@latest
 | [GNU Global](https://www.gnu.org/software/global/)（`gtags`、`global`） | 定義・呼び出し元・参照・構造の地図 | 文字で探す遅い方法になり、呼び出し元の一覧に上限が付く |
 | [Universal Ctags](https://ctags.io/)（`ctags`） | シンボル名の検索、種類の判定、struct のメンバーと型 | `sym`・`members`・`value`・`hooks` が使えない。`typeof` と `targets` はメンバー（`a->b`）から struct へ辿れない。`enum` と定義は gtags か文字から引く |
 
-Windows なら `scoop install ripgrep global universal-ctags`。
+Windows なら `scoop bucket add extras` のあと `scoop install ripgrep global universal-ctags`。
 
 ## 使い方
 

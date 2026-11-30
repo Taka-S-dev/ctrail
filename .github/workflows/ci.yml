@@ -53,6 +53,17 @@ jobs:
           ./install-scoop.ps1 -RunAsAdmin
           Remove-Item install-scoop.ps1
           $shims = Join-Path $env:USERPROFILE 'scoop\shims'
-          & (Join-Path $shims 'scoop.cmd') install ripgrep global universal-ctags
+          $scoop = Join-Path $shims 'scoop.cmd'
+          & $scoop bucket add extras
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $scoop install ripgrep global universal-ctags
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_PATH -Value $shims
+      - name: Show which programs the tests will find
+        shell: bash
+        run: |
+          for p in rg gtags global ctags; do
+            printf '%s: %s\n' "$p" "$(command -v "$p" || echo missing)"
+          done
+          ctags --version | head -1 || true
       - run: go test ./...
