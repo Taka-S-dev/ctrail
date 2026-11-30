@@ -2,6 +2,11 @@
 *
 !/.gitattributes
 !/.gitignore
+!/.goreleaser.yaml
+!/.github/
+!/.github/workflows/
+!/.github/workflows/*.yml
+!/.github/dependabot.yml
 !/LICENSE
 !/README.md
 !/README.ja.md

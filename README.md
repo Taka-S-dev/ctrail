@@ -28,6 +28,10 @@ meant to be read first; `--json` gives the full data.
 
 ## Install
 
+Download the archive for your OS from
+[Releases](https://github.com/Taka-S-dev/ctrail/releases) and put `ctrail` on `PATH`.
+With Go installed, this builds it instead:
+
 ```sh
 go install github.com/Taka-S-dev/ctrail@latest
 ```

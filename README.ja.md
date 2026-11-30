@@ -29,6 +29,10 @@ depth 2: 1
 
 ## 入れ方
 
+[Releases](https://github.com/Taka-S-dev/ctrail/releases) から OS に合うアーカイブを
+ダウンロードし、`ctrail` を `PATH` の通った場所に置きます。Go があれば、次の 1 行でも
+作れます。
+
 ```sh
 go install github.com/Taka-S-dev/ctrail@latest
 ```
