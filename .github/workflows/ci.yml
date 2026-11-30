@@ -45,7 +45,14 @@ jobs:
       - name: Install gtags, ctags and ripgrep (macOS)
         if: runner.os == 'macOS'
         run: brew install global universal-ctags ripgrep
-      - name: Install ripgrep and ctags (Windows)
+      - name: Install gtags, ctags and ripgrep (Windows)
         if: runner.os == 'Windows'
-        run: choco install -y ripgrep universal-ctags
+        shell: pwsh
+        run: |
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install-scoop.ps1
+          ./install-scoop.ps1 -RunAsAdmin
+          Remove-Item install-scoop.ps1
+          $shims = Join-Path $env:USERPROFILE 'scoop\shims'
+          & (Join-Path $shims 'scoop.cmd') install ripgrep global universal-ctags
+          Add-Content -Path $env:GITHUB_PATH -Value $shims
       - run: go test ./...
