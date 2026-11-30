@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,9 @@ import (
 // staleRoot は、索引（GTAGS）がソースより古い root を作る。
 func staleRoot(t *testing.T) string {
 	t.Helper()
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("rg is not installed")
+	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.c"), []byte("int x(void){return 0;}\nint y(void){return x();}\n"), 0o644); err != nil {
 		t.Fatal(err)

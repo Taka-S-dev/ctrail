@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -83,6 +84,9 @@ func TestHeaderStaticIncludedUnderUnknownConditionIsNotSure(t *testing.T) {
 
 // 同じ名前のヘッダーから近さで選んだ取り込みは、確かな根拠にしない。
 func TestHeaderStaticThroughGuessedIncludeIsNotSure(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("rg is not installed")
+	}
 	e := certTree(t, map[string]string{
 		"x/cfg.h": "static int f(void) { return 1; }\n",
 		"y/cfg.h": "int g(void);\n",

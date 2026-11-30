@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"github.com/Taka-S-dev/ctrail/internal/search"
 )
 
 func TestStaticDeclAcrossAttributeLines(t *testing.T) {
@@ -41,6 +43,9 @@ func TestStaticDeclAcrossAttributeLines(t *testing.T) {
 
 // ヘッダーの static は、呼ぶ側のファイルが（間接にも）取り込んでいると見えたときだけ確かな行き先
 func TestHeaderStaticNeedsInclude(t *testing.T) {
+	if !search.GtagsInPath() {
+		t.Skip("gtags is not installed")
+	}
 	e, _ := scenarioTree(t, filepath.Join("testdata", "scenarios", "header_static_include"))
 	l := &linkage{defs: []funcDef{{File: "lib/unrelated.h", Line: 2, Static: true}}}
 	ctx := context.Background()

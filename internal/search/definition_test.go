@@ -388,6 +388,7 @@ func TestGnuDefinitionLine(t *testing.T) {
 // 列 0 から始まる GNU 流の定義が rg の経路で見つかる（openssl の
 // PKCS12_SAFEBAG_get0_safes は gtags も ctags も取りこぼし、rg にも当たらなかった）。
 func TestFindDefinitionsGnuStyle(t *testing.T) {
+	requireRg(t)
 	dir := t.TempDir()
 	src := "const STACK_OF(PKCS12_SAFEBAG) *\nPKCS12_SAFEBAG_get0_safes(const PKCS12_SAFEBAG *bag)\n{\n    return NULL;\n}\n" +
 		"DECLARE_AES_EVP(128, ecb, ECB)\nDECLARE_AES_EVP(192, ecb, ECB)\n"
@@ -415,6 +416,7 @@ func TestFindDefinitionsGnuStyle(t *testing.T) {
 // 表の行は字下げされた `名前,` で enum メンバーと見分けが付かず、これを実態と
 // 数えると上限で rg が止まっていた（curl lib/curl_rtmp.c の rtmp_disconnect）。
 func TestFindDefinitionsReachesPastInitializerRows(t *testing.T) {
+	requireRg(t)
 	dir := t.TempDir()
 	var src []string
 	for i := 0; i < 6; i++ {

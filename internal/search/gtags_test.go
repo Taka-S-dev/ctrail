@@ -55,7 +55,7 @@ func TestGtagsParseAllDefs(t *testing.T) {
 		"malformed",
 		"badline x src/baz.c int baz()",
 	}, "\n"))
-	dir := `C:\proj`
+	dir := t.TempDir()
 	defs := gtagsParseAllDefs(out, dir)
 
 	if len(defs) != 2 {

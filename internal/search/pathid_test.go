@@ -1,6 +1,9 @@
 package search
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 // withFoldCase はテストの間だけ、大文字小文字を畳むかを切り替える。
 func withFoldCase(t *testing.T, fold bool) {
@@ -23,7 +26,8 @@ func TestFileIdentityFollowsCaseSensitivity(t *testing.T) {
 		{false, "src/x/../a.c", "src/a.c", true},
 		{false, `c:\src\a.c`, `C:\src\a.c`, true},
 		{true, "src/A.c", "src/a.c", true},
-		{true, `C:\Src\A.c`, `c:/src/a.c`, true},
+		// \ が区切りになるのは Windows だけ
+		{true, `C:\Src\A.c`, `c:/src/a.c`, runtime.GOOS == "windows"},
 	} {
 		withFoldCase(t, tc.fold)
 		if got := SamePath(tc.a, tc.b); got != tc.same {
