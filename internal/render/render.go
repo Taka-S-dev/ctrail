@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Taka-S-dev/ctrail/internal/engine"
@@ -171,6 +172,51 @@ func Index(r engine.IndexResult) string {
 		}
 	}
 	return b.String()
+}
+
+// IndexProgress は索引づくりの進み具合を 1 行にする。ps は索引ごとの最新の知らせ
+// （gtags、ctags の順）。例: "gtags 1,204/~5,310 files (22%) · ctags building · 0:41"
+func IndexProgress(ps []engine.IndexProgress) string {
+	var parts []string
+	var longest time.Duration
+	for _, p := range ps {
+		s := p.Index + " " + p.Phase
+		switch {
+		case p.Total > 0:
+			approx := ""
+			if p.Approx {
+				approx = "~"
+			}
+			s = fmt.Sprintf("%s %s/%s%s files (%d%%)", s, groupDigits(p.Done), approx, groupDigits(p.Total), percent(p.Done, p.Total, p.Approx && !p.Final))
+		case p.Done > 0:
+			s = fmt.Sprintf("%s %s files", s, groupDigits(p.Done))
+		}
+		parts = append(parts, s)
+		if p.Elapsed > longest {
+			longest = p.Elapsed
+		}
+	}
+	return fmt.Sprintf("%s · %d:%02d", strings.Join(parts, " · "), int(longest.Minutes()), int(longest.Seconds())%60)
+}
+
+// percent は done/total の割合。見積もりの間は 99% で止める（100% は終わってから）。
+func percent(done, total int, capped bool) int {
+	n := done * 100 / total
+	if n > 100 {
+		n = 100
+	}
+	if capped && n > 99 {
+		n = 99
+	}
+	return n
+}
+
+func groupDigits(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 func Definitions(rs []engine.DefResult) string {

@@ -37,8 +37,9 @@ func cmdIndex(ctx context.Context, c *call) error {
 		return err
 	}
 	opt := engine.IndexOptions{Gtags: !*onlyC || *onlyG, Ctags: !*onlyG || *onlyC, Update: *update}
-	progress := func(s string) { fmt.Fprintln(os.Stderr, s) }
-	r := e.Index(ctx, opt, progress)
+	pp := newIndexPrinter(os.Stderr)
+	r := e.Index(ctx, opt, pp.update)
+	pp.close()
 	if err := c.emit(r, func() string { return render.Index(r) }); err != nil {
 		return err
 	}

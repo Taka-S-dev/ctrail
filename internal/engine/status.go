@@ -1,9 +1,6 @@
 package engine
 
 import (
-	"bytes"
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -147,115 +144,6 @@ type IndexStep struct {
 	OK      bool   `json:"ok"`
 	Message string `json:"message,omitempty"`
 	Seconds int    `json:"seconds"`
-}
-
-// Index は gtags / ctags の索引を作る（または更新する）。progress は進み具合の1行ずつ。
-func (e *Engine) Index(ctx context.Context, opt IndexOptions, progress func(string)) IndexResult {
-	if progress == nil {
-		progress = func(string) {}
-	}
-	var res IndexResult
-	if opt.Gtags {
-		t0 := time.Now()
-		step := IndexStep{Index: "gtags"}
-		var err error
-		switch {
-		case !search.GtagsInPath():
-			err = errors.New("gtags is not installed")
-		case opt.Update && search.GtagsIndexed(e.Root):
-			progress("gtags: updating " + filepath.ToSlash(e.Root))
-			err = search.GtagsUpdateIndex(ctx, e.Root)
-		default:
-			progress("gtags: building " + filepath.ToSlash(e.Root))
-			err = search.GtagsBuildIndex(ctx, e.Root)
-		}
-		step.OK = err == nil
-		if err != nil {
-			step.Message = err.Error()
-		}
-		search.GtagsResetStale(e.Root)
-		step.Seconds = int(time.Since(t0).Seconds())
-		res.Steps = append(res.Steps, step)
-	}
-	if opt.Ctags {
-		t0 := time.Now()
-		step := IndexStep{Index: "ctags"}
-		bin, universal, ok := findCtagsBin()
-		if !ok {
-			step.Message = "ctags is not installed"
-		} else {
-			progress("ctags: building " + filepath.ToSlash(e.Root) + " with " + filepath.ToSlash(bin))
-			msg, err := runCtags(ctx, e.Root, bin, universal)
-			step.OK = err == nil
-			step.Message = msg
-			if err != nil {
-				step.Message = err.Error()
-			}
-			if step.OK && !universal {
-				step.Message = strings.TrimSpace(step.Message + " (not Universal Ctags: kinds and line numbers are less reliable)")
-			}
-			if step.OK {
-				// マクロ名の表（とそのサイドカー）を今作っておく。後の問い合わせが
-				// GB 級の tags を読み直さずに済む
-				progress("ctags: reading macro names")
-				search.CtagsMacroWait(e.Root, 5*time.Minute)
-			}
-		}
-		// tags が書き換わったので、索引から作った控えを捨てさせる（失敗しても途中まで
-		// 書き換わっているかもしれない）
-		search.BumpIndexGen(e.Root)
-		step.Seconds = int(time.Since(t0).Seconds())
-		res.Steps = append(res.Steps, step)
-	}
-	return res
-}
-
-// runCtags は root に tags を作る。
-//
-// root をカレントにして "." を渡し、相対パスで記録させる（tags の場所基準で
-// 解決するのがエディタ共通の規約で、ツリーを移動しても壊れない）。Universal
-// Ctags の既定 (u-ctags) は Windows でもパス区切りが / になり、エディタによっては
-// 解決できないため、e-ctags 形式を明示する。Exuberant はこのオプションを知らないが、
-// 既定の出力が元々 e-ctags 形式なので付けない。
-//
-// 索引を C/C++ に絞る。全言語のままだとツリーに紛れた生成物（minified JS 等）まで
-// 拾う（手元で試したある版の openssl では 490MB / 34 秒ほどかかり、C/C++ だけなら
-// 10MB / 2.9 秒ほどで済んだ）。
-// 空白始まりのタグ名がソート済みヘッダを押し下げて二分探索を壊すのも防げる。
-func runCtags(ctx context.Context, root, bin string, universal bool) (string, error) {
-	// 隠しフォルダ（.git、エディタの履歴の .history など）は外す。gtags は元から入れないので、
-	// 入れると ctags にだけ古い写しの定義が残り、同じ名前の定義が増えて見える。
-	// `.*` のような形は起点の "." にも合って全部が外れるので、名前で並べる
-	args := []string{"-R", "--fields=+n", "--languages=C,C++"}
-	for _, d := range []string{".git", ".svn", ".hg", ".history", ".vscode", ".idea", ".cache", ".ctrail", ".vs"} {
-		args = append(args, "--exclude="+d)
-	}
-	if universal {
-		args = append(args, "--output-format=e-ctags")
-	}
-	args = append(args, "-f", filepath.Join(root, "tags"), ".")
-	cmd := proc.CommandContext(ctx, bin, args...)
-	cmd.Dir = root
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	start := time.Now().Add(-2 * time.Second) // ファイルの時刻の粒度の分だけ前から
-	err := cmd.Run()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		// exit 1 は、警告だけで tags は作られたときと、本当の失敗（知らない指定、書けない
-		// tags、「tags ではないので上書きしない」）のときがある。tags が書き直されたかで分ける
-		if fi, serr := os.Stat(filepath.Join(root, "tags")); serr == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.ModTime().After(start) {
-			return "warnings: " + firstLines(stderr.String(), 3), nil
-		}
-		return "", fmt.Errorf("ctags did not write the tags file: %s", firstLines(stderr.String(), 3))
-	}
-	if err != nil {
-		if s := stderr.String(); s != "" {
-			return "", fmt.Errorf("%w: %s", err, firstLines(s, 3))
-		}
-		return "", err
-	}
-	return "", nil
 }
 
 func firstLines(s string, n int) string {

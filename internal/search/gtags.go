@@ -190,42 +190,6 @@ func gtagsClearResultCaches() {
 	_gtagsRefsCache.Range(func(k, _ any) bool { _gtagsRefsCache.Delete(k); return true })
 }
 
-// GtagsBuildIndex は dir で gtags を実行してインデックスを生成する。
-// -v フラグで処理中のファイル名をサーバーコンソールにリアルタイム出力する。
-func GtagsBuildIndex(ctx context.Context, dir string) error {
-	// 作り直した索引は、印の見直しを待たずにすぐ新しい世代にする（失敗しても途中まで
-	// 書き換わっているかもしれないので進める）
-	defer BumpIndexGen(dir)
-	cmd := proc.CommandContext(ctx, resolveGtagsBin(), "-v")
-	cmd.Dir = dir
-
-	// stderr に進捗ログが出る（例: "[  1%] parsing .../foo.c"）
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		if strings.Contains(dir, " ") || isNonASCII(dir) {
-			return fmt.Errorf("gtags failed (ヒント: 日本語やスペースを含まないパスで試してください): %w", err)
-		}
-		return err
-	}
-
-	// 進捗を1行ずつコンソールに出力
-	scanner := bufio.NewScanner(stderr)
-	for scanner.Scan() {
-		slog.Info("gtags", "line", scanner.Text())
-	}
-
-	if err := cmd.Wait(); err != nil {
-		if strings.Contains(dir, " ") || isNonASCII(dir) {
-			return fmt.Errorf("gtags failed (ヒント: 日本語やスペースを含まないパスで試してください): %w", err)
-		}
-		return err
-	}
-	return nil
-}
-
 func isNonASCII(s string) bool {
 	for _, r := range s {
 		if r > unicode.MaxASCII {
@@ -233,21 +197,6 @@ func isNonASCII(s string) bool {
 		}
 	}
 	return false
-}
-
-// GtagsUpdateIndex は global -u で差分更新する。
-func GtagsUpdateIndex(ctx context.Context, dir string) error {
-	cmd := proc.CommandContext(ctx, resolveGlobalBin(), "-u")
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
-	}
-	return nil
 }
 
 // englishEnv は文字化け防止のため LANG=C を追加した環境変数を返す。

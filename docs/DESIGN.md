@@ -68,7 +68,8 @@ SJIS / EUC-JP の読み込み、関数の範囲、呼び出し・代入・`#if` 
 | ファイル | 問い |
 |---|---|
 | `engine.go` | ルートの決め方、パスの出し入れ |
-| `status.go` | 索引の状態（`status`）、索引の生成（`index`） |
+| `status.go` | 索引の状態（`status`） |
+| `indexrun.go` | 索引の生成（`index`）。gtags と ctags を同時に作り、進み具合を知らせる。作業フォルダで作ってから差し替える |
 | `definition.go` | 定義（`def`）、シンボル名の検索（`sym`）、名前 → 読むべき 1 つの定義 |
 | `rank.go` | 定義の並べ替え、近さ、汎用品の判定 |
 | `text.go` | テキスト検索（`search`）、読む（`read`）、関数本体（`body`）、一覧（`symbols`）、`ifdef` |
