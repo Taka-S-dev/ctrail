@@ -67,3 +67,40 @@ func TestDefaultProfileFromConfig(t *testing.T) {
 		t.Error("a bad --define name should be an error")
 	}
 }
+
+// --config の相対の道は、今のディレクトリにあればそれを、無ければ root からの道として読む。
+func TestConfigPathCwdThenRoot(t *testing.T) {
+	root := t.TempDir()
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "root.config"), []byte("CONFIG_A=y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "here.config"), []byte("CONFIG_B=y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+	e, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ arg, want string }{
+		{"here.config", "CONFIG_B=1"},
+		{"root.config", "CONFIG_A=1"},
+	} {
+		ctx, err := e.WithProfile(context.Background(), ProfileSpec{Configs: []string{c.arg}, NoDefault: true})
+		if err != nil {
+			t.Fatalf("%s: %v", c.arg, err)
+		}
+		p := e.ActiveProfile(ctx)
+		name := strings.Split(c.want, "=")[0]
+		if got := p.Describe(name); got != c.want {
+			t.Errorf("%s: %s = %q, want %q", c.arg, name, got, c.want)
+		}
+		if c.arg == "here.config" && !strings.Contains(strings.Join(p.Sources, " "), "from the current directory") {
+			t.Errorf("sources do not say the file came from the current directory: %v", p.Sources)
+		}
+	}
+	if _, err := e.WithProfile(context.Background(), ProfileSpec{Configs: []string{"none.config"}, NoDefault: true}); err == nil || !strings.Contains(err.Error(), "current directory or under the root") {
+		t.Errorf("missing file: %v", err)
+	}
+}

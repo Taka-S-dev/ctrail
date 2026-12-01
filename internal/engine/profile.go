@@ -84,7 +84,11 @@ func (e *Engine) addToProfile(p *search.Profile, s ProfileSpec) error {
 		if strings.TrimSpace(f) == "" {
 			continue
 		}
-		if err := p.LoadConfigFile(e.Abs(f), e.Rel(e.Abs(f))); err != nil {
+		abs, name := e.configPath(f)
+		if err := p.LoadConfigFile(abs, name); err != nil {
+			if os.IsNotExist(err) && !filepath.IsAbs(f) {
+				return errors.New("config file " + f + " not found in the current directory or under the root " + filepath.ToSlash(e.Root))
+			}
 			return err
 		}
 	}
@@ -106,6 +110,28 @@ func (e *Engine) addToProfile(p *search.Profile, s ProfileSpec) error {
 		p.Sources = append(p.Sources, strconv.Itoa(n)+" names from --define/--undef")
 	}
 	return nil
+}
+
+// configPath は --config に渡された道を決める。相対の道は、今のディレクトリにあれば
+// それを、無ければ root からの道として読む（どちらも人が渡しそうな形）。name は答えに
+// 出す名前で、今のディレクトリから読んだときはそう添える。
+func (e *Engine) configPath(f string) (abs, name string) {
+	if !filepath.IsAbs(f) {
+		if cwd, err := filepath.Abs(f); err == nil {
+			if fi, err := os.Stat(cwd); err == nil && !fi.IsDir() {
+				rootAbs := e.Abs(f)
+				if search.SamePath(cwd, rootAbs) {
+					return rootAbs, e.Rel(rootAbs)
+				}
+				if _, err := os.Stat(rootAbs); err == nil {
+					return cwd, filepath.ToSlash(cwd) + " (from the current directory; " + e.Rel(rootAbs) + " under the root also exists)"
+				}
+				return cwd, filepath.ToSlash(cwd) + " (from the current directory)"
+			}
+		}
+	}
+	abs = e.Abs(f)
+	return abs, e.Rel(abs)
 }
 
 // WithProfile は問い合わせに使う設定を ctx に入れる。既定の設定（config.json）に

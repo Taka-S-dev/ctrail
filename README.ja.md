@@ -129,7 +129,9 @@ ctrail path main foo --define USE_SSL --undef WIN32 --only-built
 
 `--define NAME[=VALUE]` と `--undef NAME` は何度でも渡せます。`--config FILE` は Linux の
 `.config`（`y`、`CONFIG_X_MODULE` としての `m`、`is not set`、文字列と数）か、`#define` の
-並んだヘッダー（`autoconf.h`、`pg_config.h`。`/* #undef X */` も読む）を読みます。既定の設定は
+並んだヘッダー（`autoconf.h`、`pg_config.h`。`/* #undef X */` も読む）を読みます。相対の `FILE` は、
+今のディレクトリにあればそれを、無ければルートからの道として読み、どちらを使ったかを答えに
+書きます。既定の設定は
 `.ctrail/config.json` に `{"profile": {"config": [...], "define": [...], "undef": [...]}}`
 と書きます。`--no-profile` で使わなくなります。
 

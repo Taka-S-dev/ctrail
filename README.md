@@ -131,7 +131,9 @@ ctrail path main foo --define USE_SSL --undef WIN32 --only-built
 
 `--define NAME[=VALUE]` and `--undef NAME` can be repeated; `--config FILE` reads a Linux
 `.config` (`y`, `m` as `CONFIG_X_MODULE`, `is not set`, strings and numbers) or a header of
-`#define` lines (`autoconf.h`, `pg_config.h`, including `/* #undef X */`). A default goes in
+`#define` lines (`autoconf.h`, `pg_config.h`, including `/* #undef X */`). A relative `FILE` is
+read from the current directory when it is there, else from the root; the answer names the
+file it used. A default goes in
 `.ctrail/config.json` as `{"profile": {"config": [...], "define": [...], "undef": [...]}}`;
 `--no-profile` ignores it.
 
