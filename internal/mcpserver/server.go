@@ -273,7 +273,8 @@ type callersIn struct {
 	Dir   string `json:"dir,omitempty" jsonschema:"only callers under this directory"`
 	Glob  string `json:"glob,omitempty" jsonschema:"only callers in files matching this glob"`
 	Arg   int    `json:"arg,omitempty" jsonschema:"1-based argument position: show what each call passes there, with counts per value (who passes NULL, which lengths)"`
-	Held  bool   `json:"held,omitempty" jsonschema:"show the locks each caller holds at the call line (heuristic, from the same scan as the locks tool)"`
+	Value string `json:"value,omitempty" jsonschema:"with arg: keep only calls whose argument matches this, as text, a regex over the whole argument, or the same value once macros are computed (GIN_EXCLUSIVE matches BUFFER_LOCK_EXCLUSIVE)"`
+	Held  bool   `json:"held,omitempty" jsonschema:"show the locks each caller holds at the call line, and with depth >= 2 the locks the callers above hold (heuristic, from the same scan as the locks tool)"`
 	GraphOpt
 	ProfileOpt
 	JSONOpt
@@ -633,7 +634,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			if err != nil {
 				return nil, nil, err
 			}
-			r, err := e.CallersWith(ctx, engine.CallersOptions{Word: in.Word, Dir: in.Dir, Glob: in.Glob, Depth: in.Depth, Arg: in.Arg, Held: in.Held})
+			r, err := e.CallersWith(ctx, engine.CallersOptions{Word: in.Word, Dir: in.Dir, Glob: in.Glob, Depth: in.Depth, Arg: in.Arg, Value: in.Value, Held: in.Held})
 			if err != nil {
 				return nil, nil, err
 			}

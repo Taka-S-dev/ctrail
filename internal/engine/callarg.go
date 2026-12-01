@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"context"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
 )
@@ -15,6 +18,185 @@ import (
 type ArgCount struct {
 	Value string `json:"value"`
 	Count int    `json:"count"`
+	// Resolved は Value をマクロの値まで計算した数（Value そのものが数か、決まらなければ空）
+	Resolved string `json:"resolved,omitempty"`
+}
+
+// argValueResolver は引数の式を整数に計算する関数を作る（ビルドの設定の値も使う）。
+// 決まらなければ空。式そのものが整数のリテラルなら、その数。prefetch の式は先に並べて
+// 計算しておく（名前を引くたびに索引のプロセスを待つので、1 つずつだと遅い）。
+func (e *Engine) argValueResolver(ctx context.Context, prefetch []string) func(string) string {
+	prof := e.ActiveProfile(ctx)
+	eval := func(expr string, resolve func(string) (string, bool)) string {
+		if n, ok := literalValue(expr); ok {
+			return strconv.FormatInt(n, 10)
+		}
+		// 小文字だけの名前（ローカル変数や引数の名前）は定数ではないことが多く、引くたびに
+		// 索引を待つので計算しない。名前の無い式・大文字を含む名前の式だけを計算する
+		for _, w := range reFlag.FindAllString(reMacroLiteral.ReplaceAllString(expr, " "), -1) {
+			if strings.ToLower(w) == w {
+				return ""
+			}
+		}
+		if n, ok := search.EvalConstExpr(expr, resolve, nil); ok {
+			return strconv.FormatInt(n, 10)
+		}
+		return ""
+	}
+	memo := map[string]string{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, x := range prefetch {
+		x = strings.TrimSpace(x)
+		if _, ok := memo[x]; ok || x == "" {
+			continue
+		}
+		memo[x] = ""
+		wg.Add(1)
+		go func(x string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			v := eval(x, search.ConstResolverProfile(ctx, e.Root, 24, prof))
+			mu.Lock()
+			memo[x] = v
+			mu.Unlock()
+		}(x)
+	}
+	wg.Wait()
+	var resolve func(string) (string, bool)
+	return func(expr string) string {
+		expr = strings.TrimSpace(expr)
+		if v, ok := memo[expr]; ok {
+			return v
+		}
+		if resolve == nil {
+			resolve = search.ConstResolverProfile(ctx, e.Root, 200, prof)
+		}
+		v := eval(expr, resolve)
+		memo[expr] = v
+		return v
+	}
+}
+
+// noteArgValues は呼び出しの行と、渡している式ごとの数に、マクロを計算した値を付ける
+// （GIN_EXCLUSIVE と BUFFER_LOCK_EXCLUSIVE が同じ値だと分かるように）。
+func (e *Engine) noteArgValues(ctx context.Context, ns []CallerNode, counts []ArgCount) {
+	exprs := make([]string, 0, len(counts))
+	for _, c := range counts {
+		exprs = append(exprs, c.Value)
+	}
+	val := e.argValueResolver(ctx, exprs)
+	shown := func(text, v string) string {
+		if v == "" {
+			return ""
+		}
+		if n, ok := literalValue(text); ok && strconv.FormatInt(n, 10) == v {
+			return "" // 式そのものが数
+		}
+		return v
+	}
+	for i := range counts {
+		counts[i].Resolved = shown(counts[i].Value, val(counts[i].Value))
+	}
+	var walk func([]CallerNode)
+	walk = func(xs []CallerNode) {
+		for i := range xs {
+			if xs[i].Arg != "" {
+				xs[i].ArgValue = shown(xs[i].Arg, val(xs[i].Arg))
+			}
+			for k := range xs[i].MoreCalls {
+				m := &xs[i].MoreCalls[k]
+				if m.Arg != "" {
+					m.ArgValue = shown(m.Arg, val(m.Arg))
+				}
+			}
+			walk(xs[i].Callers)
+		}
+	}
+	walk(ns)
+}
+
+// filterArgValue は、引数が want に合う呼び出しだけを残す。合うのは、式の文字が want と
+// 同じか、want を正規表現として全体が合うか、式と want のどちらもマクロの値まで計算できて
+// 同じ数のとき。関数の行の最初の呼び出しが合わず、ほかの呼び出しが合えば、それを行にする。
+// 引数が読めなかった呼び出しは外して数える。
+func (e *Engine) filterArgValue(ctx context.Context, ns []CallerNode, want string) ([]CallerNode, int, int) {
+	val := e.argValueResolver(ctx, []string{want})
+	wantVal := val(want)
+	re, err := regexp.Compile(`^(?:` + want + `)$`)
+	if err != nil {
+		re = nil
+	}
+	norm := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	match := func(text, v string) bool {
+		if text == "" {
+			return false
+		}
+		if norm(text) == norm(want) || re != nil && (re.MatchString(strings.TrimSpace(text)) || v != "" && re.MatchString(v)) {
+			return true
+		}
+		if wantVal == "" {
+			return false
+		}
+		if v == "" {
+			v = val(text)
+		}
+		return v == wantVal
+	}
+	matched, unread := 0, 0
+	var filter func([]CallerNode, bool) []CallerNode
+	filter = func(xs []CallerNode, top bool) []CallerNode {
+		out := xs[:0:0]
+		for _, x := range xs {
+			if x.Table {
+				x.Callers = filter(x.Callers, false)
+				if len(x.Callers) > 0 {
+					out = append(out, x)
+				}
+				continue
+			}
+			if x.Func == "" && x.Arg == "" || !top && x.Arg == "" && x.Through == "" {
+				// 登録の行や、引数を読まない行（上の段）は、合うかを決められない
+				if top {
+					unread++
+				}
+				continue
+			}
+			var keep []MoreCall
+			for _, m := range x.MoreCalls {
+				switch {
+				case m.Arg == "":
+					unread++
+				case match(m.Arg, m.ArgValue):
+					keep = append(keep, m)
+				}
+			}
+			switch {
+			case x.Arg != "" && match(x.Arg, x.ArgValue):
+			case len(keep) > 0:
+				// 最初に合った呼び出しを行にする
+				m := keep[0]
+				keep = keep[1:]
+				x.CallLine, x.Text, x.Arg, x.ArgValue, x.When, x.Held = m.CallLine, m.Text, m.Arg, m.ArgValue, m.When, m.Held
+			default:
+				if x.Arg == "" {
+					unread++
+				}
+				continue
+			}
+			x.MoreCalls = keep
+			matched += 1 + len(keep)
+			out = append(out, x)
+		}
+		return out
+	}
+	out := filter(ns, true)
+	if out == nil {
+		out = []CallerNode{}
+	}
+	return out, matched, unread
 }
 
 const argReadLines = 15

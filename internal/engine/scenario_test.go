@@ -96,6 +96,7 @@ import (
 //	// want callers-held-outer NAME = f:l(spin)(byg)  --depth 2 で、上の段の呼び出し元から運んだロック
 //	//                                  （空白は落とす。無ければ f:-）
 //	// want locks-unheld NAME = 12      取っていないロックを放している行
+//	// want callers-value NAME N V = f:12  --arg N --value V で残る呼び出し（関数:行）
 //	// want expand EXPR = TEXT          マクロを展開した式（EXPR に " = " は書けない）
 //	// want expand-at FILE:LINE = TEXT  その行の文を展開したもの
 //	// want expand-depth N -- EXPR = TEXT  N 段までだけ展開したもの
@@ -953,6 +954,20 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 		} else {
 			for _, x := range r.Calls {
 				rows = append(rows, strconv.Itoa(x.Line)+":"+x.Func+":"+nospace(x.Held))
+			}
+		}
+		return setString(rows), nil
+	case "callers-value":
+		n, _ := strconv.Atoi(arg(1))
+		r, err := e.CallersWith(ctx, CallersOptions{Word: arg(0), Depth: 1, Arg: n, Value: arg(2)})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, x := range r.Callers {
+			rows = append(rows, x.Func+":"+strconv.Itoa(x.CallLine))
+			for _, m := range x.MoreCalls {
+				rows = append(rows, x.Func+":"+strconv.Itoa(m.CallLine))
 			}
 		}
 		return setString(rows), nil

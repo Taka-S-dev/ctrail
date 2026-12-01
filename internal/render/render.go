@@ -594,7 +594,7 @@ func Callers(r engine.CallersResult) string {
 				}
 			}
 			if n.Arg != "" {
-				stop += fmt.Sprintf("  arg %d: %s", r.Arg, clip(n.Arg, 60))
+				stop += fmt.Sprintf("  arg %d: %s", r.Arg, clip(n.Arg, 60)) + argValue(n.ArgValue)
 			}
 			b.line("%s%s  %s  call %d: %s%s", indent, name, loc(n.File, n.Line), n.CallLine, clip(n.Text, 100), stop)
 			moreCallRows(&b, indent+"  ", n.MoreCalls, r.Arg, r.Held)
@@ -612,14 +612,28 @@ func Callers(r engine.CallersResult) string {
 				parts = append(parts, fmt.Sprintf("+%d more", len(r.Args)-15))
 				break
 			}
-			parts = append(parts, fmt.Sprintf("%s x%d", clip(a.Value, 40), a.Count))
+			parts = append(parts, fmt.Sprintf("%s%s x%d", clip(a.Value, 40), argValue(a.Resolved), a.Count))
 		}
 		b.line("arg %d by value: %s", r.Arg, strings.Join(parts, ", "))
+	}
+	if r.Value != "" {
+		b.line("kept %d call(s) whose arg %d matches %s (text, regex, or the same macro value)", r.Matched, r.Arg, r.Value)
+		if r.ValueUnread > 0 {
+			b.line("left out %d call(s) whose argument could not be read", r.ValueUnread)
+		}
 	}
 	dropped()
 	b.hint(r.Hint)
 	b.hint(engine.ProfileHint(r.CompiledOut))
 	return b.String()
+}
+
+// argValue は引数の式をマクロの値まで計算した数を添える（無ければ空）。
+func argValue(v string) string {
+	if v == "" {
+		return ""
+	}
+	return " (= " + v + ")"
 }
 
 // moreCallRowsMax は、同じ関数の中のほかの呼び出しを 1 行ずつ書く上限。残りは行番号だけ。
@@ -635,7 +649,12 @@ func moreCallRows(b *buf, indent string, ms []engine.MoreCall, arg int, withHeld
 		if i == moreCallRowsMax {
 			var rest []string
 			for _, x := range ms[i:] {
-				rest = append(rest, strconv.Itoa(x.CallLine))
+				s := strconv.Itoa(x.CallLine)
+				if x.Arg != "" {
+					// まとめた行でも、渡している式は落とさない
+					s += " (" + clip(x.Arg, 40) + ")"
+				}
+				rest = append(rest, s)
 			}
 			b.line("%s  ... calls at %s", indent, strings.Join(rest, ", "))
 			break
@@ -645,7 +664,7 @@ func moreCallRows(b *buf, indent string, ms []engine.MoreCall, arg int, withHeld
 			s += held(m.Held)
 		}
 		if m.Arg != "" {
-			s += fmt.Sprintf("  arg %d: %s", arg, clip(m.Arg, 60))
+			s += fmt.Sprintf("  arg %d: %s", arg, clip(m.Arg, 60)) + argValue(m.ArgValue)
 		}
 		b.line("%s  call %d: %s%s", indent, m.CallLine, clip(m.Text, 100), s)
 	}

@@ -37,6 +37,8 @@ type CallerNode struct {
 	Param int `json:"param,omitempty"`
 	// Arg は --arg N のときの、この呼び出しが N 番目の引数に渡している式
 	Arg string `json:"arg,omitempty"`
+	// ArgValue は Arg をマクロの値まで計算した数（式そのものが数なら空）
+	ArgValue string `json:"arg_value,omitempty"`
 	// ViaMacro は、関数を本体で呼んでいるマクロを呼んでいる行であること。そのマクロの名前
 	ViaMacro string `json:"via_macro,omitempty"`
 	// Through は、表のメンバーを通して呼んでいる行（`o->read(...)`）であること。そのメンバー名
@@ -74,6 +76,7 @@ type MoreCall struct {
 	CallLine int      `json:"call_line"`
 	Text     string   `json:"text,omitempty"`
 	Arg      string   `json:"arg,omitempty"`
+	ArgValue string   `json:"arg_value,omitempty"`
 	When     []string `json:"when,omitempty"`
 	Held     []string `json:"held,omitempty"`
 }
@@ -110,6 +113,11 @@ type CallersResult struct {
 	// Arg は --arg で見た引数の番号、Args は渡している式ごとの数（多い順）
 	Arg  int        `json:"arg,omitempty"`
 	Args []ArgCount `json:"args,omitempty"`
+	// Value は --value で絞った値、Matched は合った呼び出しの数、ValueUnread は引数が
+	// 読めずに外した呼び出しの数
+	Value       string `json:"value,omitempty"`
+	Matched     int    `json:"matched,omitempty"`
+	ValueUnread int    `json:"value_unread,omitempty"`
 	// Fanout は、上へ辿る関数の数の上限に達して、残りを辿らなかったこと
 	Fanout bool `json:"fanout,omitempty"`
 	// MacroCut は、ラッパーマクロの呼び出し元を時間の上限で調べきれなかったこと
@@ -213,6 +221,9 @@ type CallersOptions struct {
 	Glob  string
 	Depth int
 	Arg   int // 1 以上なら、呼び出しごとにその番目の引数を読む
+	// Value は Arg と一緒に使い、その引数がこれに合う呼び出しだけを残す（文字の一致か正規表現。
+	// マクロの値が分かれば値でも比べる: GIN_EXCLUSIVE は BUFFER_LOCK_EXCLUSIVE に合う）
+	Value string
 	// Held は、呼び出しの行ごとに、そこで持っているロックを付けること
 	Held bool
 }
@@ -512,6 +523,13 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 	if o.Arg > 0 {
 		res.Arg = o.Arg
 		res.Args = e.noteArgs(top, name, o.Arg)
+		e.noteArgValues(ctx, top, res.Args)
+		if o.Value != "" {
+			res.Value = o.Value
+			top, res.Matched, res.ValueUnread = e.filterArgValue(ctx, top, o.Value)
+		}
+	} else if o.Value != "" {
+		return res, errors.New("--value needs --arg N (the argument to compare)")
 	}
 	res.Callers = top
 	if ptrVar {

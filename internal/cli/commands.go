@@ -223,12 +223,13 @@ func cmdCallers(ctx context.Context, c *call) error {
 	glob := c.fs.String("glob", "", "only callers in files matching this glob")
 	arg := c.fs.Int("arg", 0, "show what each call passes as its N-th argument (1-based), with counts per value")
 	held := c.fs.Bool("held", false, "show the locks each caller holds at the call line (a heuristic: see `locks`)")
+	value := c.fs.String("value", "", "with --arg: keep only calls whose argument matches this (text, a regex, or the same macro value)")
 	format := c.graphFlag()
 	prof := c.profileFlags()
 	if err := c.parse(); err != nil {
 		return err
 	}
-	if err := c.need(1, "callers NAME [--depth N] [--dir D] [--glob G] [--arg N] [--held]"); err != nil {
+	if err := c.need(1, "callers NAME [--depth N] [--dir D] [--glob G] [--arg N [--value V]] [--held]"); err != nil {
 		return err
 	}
 	e, err := c.engine()
@@ -238,7 +239,7 @@ func cmdCallers(ctx context.Context, c *call) error {
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
-	r, err := e.CallersWith(ctx, engine.CallersOptions{Word: c.pos[0], Dir: *dir, Glob: *glob, Depth: *depth, Arg: *arg, Held: *held})
+	r, err := e.CallersWith(ctx, engine.CallersOptions{Word: c.pos[0], Dir: *dir, Glob: *glob, Depth: *depth, Arg: *arg, Value: *value, Held: *held})
 	if err != nil {
 		return err
 	}
