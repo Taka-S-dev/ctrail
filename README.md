@@ -242,6 +242,10 @@ comes back as a tool error, not as an empty answer.
 - `unused --global` needs the gtags index. Entry points, exported names and names listed in
   `.def`/`.map`/export files are left out with counts; names used from assembler, linker
   scripts, `##` pasting or strings are listed as "maybe".
+- `unused` (both forms) follows `##` through macros that pass their arguments to other macros
+  (up to 4 levels) and names the macro and the line that builds the name on a "maybe" row.
+  A row whose definition sits under `#if` shows the condition, and says "compiled out" when
+  it is `#if 0`, a flag set nowhere in the tree (`#ifdef NOT_USED`), or off in the profile.
 - `hooks` sees only what is in the tree: a plugin that sets a hook from outside is not seen.
 - `logsite` matches the fixed parts of a log text against the format strings in the source;
   it does not run the program. When many places print the same text, it says so and asks

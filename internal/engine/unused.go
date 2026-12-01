@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
@@ -30,6 +33,12 @@ type UnusedFunc struct {
 	// Maybe は、文字には出ないが使われているかもしれない理由（## で名前を組み立てる
 	// マクロがある、ツリーに無い .c を #include している）。空なら使われていない
 	Maybe string `json:"maybe,omitempty"`
+	// If は定義を囲む #if の条件（外側から。インクルードガードは除く）
+	If []string `json:"if,omitempty"`
+	// CompiledOut は、定義がコンパイルされないと分かるときの理由（#if 0、ツリーのどこでも
+	// 定義されないフラグの #ifdef NOT_USED、ビルドの設定で偽）。使われていないのではなく、
+	// そもそもコンパイルされない、という別の言い方になる
+	CompiledOut string `json:"compiled_out,omitempty"`
 }
 
 type UnusedResult struct {
@@ -116,16 +125,34 @@ func (e *Engine) UnusedWith(ctx context.Context, scope string, global bool) (Unu
 		return res, nil
 	}
 	deadline := time.Now().Add(unusedBudget)
-	pasted := e.pastedFragments(ctx)
-	var cands [][]pasteCand
-	includedSrc := e.includedSources(ctx)
-	for _, f := range files {
+	// ツリー全体の検索（## のマクロ、取り込まれる .c）は、ファイルを読むのと同時に進める
+	var includedSrc map[string]string
+	pastes := e.startPasteScan(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		includedSrc = e.includedSources(ctx)
+	}()
+	// ファイルごとの答えは互いに依らないので、コアの数だけ並べて読む
+	per := make([][]UnusedFunc, len(files))
+	done := make([]bool, len(files))
+	parallelEach(len(files), func(i int) bool {
 		if ctx.Err() != nil || time.Now().After(deadline) {
+			return false
+		}
+		per[i] = e.unusedIn(files[i])
+		done[i] = true
+		return true
+	})
+	wg.Wait()
+	for i, f := range files {
+		if !done[i] {
 			res.Truncated = true
-			break
+			continue
 		}
 		res.Files++
-		got, cs := e.unusedIn(f, pasted)
+		got := per[i]
 		// ほかの .c に #include される .c（postgres の regc_*.c）の static は、取り込む側で使われる
 		if by, ok := includedSrc[strings.ToLower(filepath.Base(f))]; ok {
 			for i := range got {
@@ -135,9 +162,9 @@ func (e *Engine) UnusedWith(ctx context.Context, scope string, global bool) (Unu
 			}
 		}
 		res.Funcs = append(res.Funcs, got...)
-		cands = append(cands, cs...)
 	}
-	e.markPasted(ctx, res.Funcs, cands)
+	e.markPastedNames(ctx, pastes, res.Funcs, true)
+	e.markCompiledOut(ctx, res.Funcs)
 	sortUnused(res.Funcs)
 	if res.Truncated {
 		res.Hint = "stopped early (file count or time), so the list is partial; pass a smaller directory"
@@ -155,20 +182,46 @@ func sortUnused(fs []UnusedFunc) {
 }
 
 // unusedIn は1つのファイルの、使われていない static 関数。
-// 2 つ目の戻り値は、関数ごとの ## で名前を作れる形（markPasted で確かめる）。
-func (e *Engine) unusedIn(abs string, pasted []string) ([]UnusedFunc, [][]pasteCand) {
+//
+// 関数ごとに全部の行を正規表現で見ると、関数の数 × 行の数になり、postgres の src で
+// 1 分を超えた。ファイルを 1 回だけ語に分け、static 関数の名前ごとに出てくる行を控えて
+// から、その行だけを確かめる。
+func (e *Engine) unusedIn(abs string) []UnusedFunc {
 	lines, err := search.CachedLines(abs)
 	if err != nil {
-		return nil, nil
+		return nil
+	}
+	frs := search.CachedFunctionRanges(abs)
+	type statFn struct {
+		fr   search.FuncRange
+		line int // 名前の行
+	}
+	var stats []statFn
+	want := map[string]bool{}
+	for _, fr := range frs {
+		if fr.Table {
+			continue
+		}
+		nl := signatureNameLine(lines, fr)
+		if !isStaticIn(lines, nl) {
+			continue
+		}
+		stats = append(stats, statFn{fr, nl})
+		want[fr.Name] = true
+	}
+	if len(stats) == 0 {
+		return nil
 	}
 	code := search.CodeLines(lines)
-	frs := search.CachedFunctionRanges(abs)
 	// "..." で取り込むファイルのうち、このファイルの隣から見つかるもの（Linux の
 	// tree.c が取り込む tree_nocb.h のように、static 関数を使う本体の一部を分けたもの）と、
 	// .c などヘッダーでないもの（生成されるコードを取り込む形）の中身も、このファイルとして見る
 	var extra [][]string
 	missing := ""
 	for _, l := range lines {
+		if !strings.Contains(l, "include") {
+			continue
+		}
 		m := reIncludeSrc.FindStringSubmatch(l)
 		if m == nil {
 			continue
@@ -180,78 +233,142 @@ func (e *Engine) unusedIn(abs string, pasted []string) ([]UnusedFunc, [][]pasteC
 			missing = m[1]
 		}
 	}
-	var out []UnusedFunc
-	var cands [][]pasteCand
-	for _, fr := range frs {
-		if fr.Table || !isStaticDef(abs, signatureNameLine(lines, fr)) {
-			continue
+	// 名前 → 出てくる行（1 始まり、昇順）。コメント・文字列・#if 0 の中の出現は数えない
+	// （CodeLines が落としている）。ただし CodeLines は #define の行も空にするので、
+	// マクロの本体の中の使用（`#define SH_ALLOCATE pagetable_allocate`）は元の行で見る
+	occ := map[string][]int{}
+	inDef := false
+	for i, l := range lines {
+		def := inDef || isDefineLine(l)
+		inDef = def && strings.HasSuffix(strings.TrimRight(l, " \t\r"), "\\")
+		text := code[i]
+		if def {
+			text = reLineComment.ReplaceAllString(reBlockComment.ReplaceAllString(l, " "), "")
 		}
-		reName := regexp.MustCompile(`\b` + regexp.QuoteMeta(fr.Name) + `\b`)
-		reProto := regexp.MustCompile(`\b` + regexp.QuoteMeta(fr.Name) + `\s*\([^{]*\)\s*;\s*$`)
+		eachIdent(text, func(w string, _ int) {
+			if want[w] {
+				if o := occ[w]; len(o) == 0 || o[len(o)-1] != i+1 {
+					occ[w] = append(o, i+1)
+				}
+			}
+		})
+	}
+	var out []UnusedFunc
+	for _, sf := range stats {
+		fr := sf.fr
 		used := false
-		for i, l := range code {
-			n := i + 1
+		var reProto *regexp.Regexp
+		proto := func(s string) bool {
+			if reProto == nil {
+				reProto = regexp.MustCompile(`\b` + regexp.QuoteMeta(fr.Name) + `\s*\([^{]*\)\s*;\s*$`)
+			}
+			return reProto.MatchString(s)
+		}
+		for _, n := range occ[fr.Name] {
 			// 自分の本体（再帰も使われている内に入らない）。#ifdef / #else で同じ名前の定義が
 			// 2 つあるときは、もう片方の本体も
 			if inSameNamed(frs, fr.Name, n) {
 				continue
 			}
-			// コメント・文字列・#if 0 の中の出現は数えない（CodeLines が落としている）。
-			// ただし CodeLines は #define の行も空にするので、マクロの本体の中の使用
-			// （`#define SH_ALLOCATE pagetable_allocate`）は元の行で見る
-			if !reName.MatchString(l) {
-				if inDefine(lines, n) && reName.MatchString(reLineComment.ReplaceAllString(reBlockComment.ReplaceAllString(lines[i], " "), "")) {
-					used = true
-					break
-				}
-				continue
+			l := code[n-1]
+			col := wordIndex(l, fr.Name)
+			if col < 0 {
+				// #define の中の使用
+				used = true
+				break
 			}
 			// 関数の外のプロトタイプ宣言は使っている内に入らない。名前の前に ( = , があれば
 			// 宣言ではなく、マクロの引数などの中の使用（DEFINE_CLASS(x, T, unlock_timer(_T), ...);）
 			// 引数が次の行に続くプロトタイプ（`static int f(int a,` / `int b);`）は ; まで読む
 			joined := l
-			for k := i + 1; k < len(code) && k < i+6 && !strings.ContainsAny(joined, ";{"); k++ {
+			for k := n; k < len(code) && k < n+5 && !strings.ContainsAny(joined, ";{"); k++ {
 				joined += " " + code[k]
 			}
-			if loc := reName.FindStringIndex(l); loc != nil && reProto.MatchString(joined) && !inFuncRanges(frs, n) &&
-				!strings.ContainsAny(l[:loc[0]], "(=,") {
+			if proto(joined) && !inFuncRanges(frs, n) && !strings.ContainsAny(l[:col], "(=,") {
 				continue
 			}
 			used = true
 			break
 		}
 		for _, inc := range extra {
+			if used {
+				break
+			}
 			for _, l := range inc {
 				// 取り込むヘッダーのプロトタイプ（`static int helper(void);`）は使用ではない
-				if !used && reName.MatchString(l) && !reProto.MatchString(l) {
+				if strings.Contains(l, fr.Name) && wordIndex(l, fr.Name) >= 0 && !proto(l) {
 					used = true
+					break
 				}
 			}
 		}
 		if used {
 			continue
 		}
-		u := UnusedFunc{Func: fr.Name, File: e.Rel(abs), Line: signatureNameLine(lines, fr)}
-		if strings.Contains(strings.Join(lines[fr.Start-1:signatureNameLine(lines, fr)], " "), "__maybe_unused") {
+		u := UnusedFunc{Func: fr.Name, File: e.Rel(abs), Line: sf.line}
+		if strings.Contains(strings.Join(lines[fr.Start-1:sf.line], " "), "__maybe_unused") {
 			u.Marked = true
 		}
-		cands = append(cands, pasteCands(fr.Name, pasted))
-		if u.Maybe == "" {
+		if inStringLiteral(lines, fr.Name) {
 			// 文字列の中だけに名前がある（`__attribute__((alias("foo")))`、asm の "call foo"）
-			reInStr := regexp.MustCompile(`"[^"]*\b` + regexp.QuoteMeta(fr.Name) + `\b[^"]*"`)
-			for _, l := range lines {
-				if reInStr.MatchString(l) {
-					u.Maybe = "named inside a string (alias, asm or a lookup by name?)"
-					break
-				}
-			}
+			u.Maybe = "named inside a string (alias, asm or a lookup by name?)"
 		}
 		if u.Maybe == "" && missing != "" {
 			u.Maybe = "the file includes " + missing + ", which is not in the tree (generated by the build?)"
 		}
 		out = append(out, u)
 	}
-	return out, cands
+	return out
+}
+
+// isDefineLine は #define の行（継続行の頭）か。
+func isDefineLine(l string) bool {
+	t := strings.TrimLeft(l, " \t")
+	if !strings.HasPrefix(t, "#") {
+		return false
+	}
+	t = strings.TrimLeft(t[1:], " \t")
+	return strings.HasPrefix(t, "define") && len(t) > 6 && (t[6] == ' ' || t[6] == '\t')
+}
+
+// eachIdent は s の中の名前（C の識別子）を、位置と一緒に順に fn へ渡す。数の一部（0x1f の
+// x1f）は名前ではない。
+func eachIdent(s string, fn func(w string, at int)) {
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+			for i < len(s) && isIdentChar(s[i]) {
+				i++
+			}
+		case isIdentStart(c) && c != '$':
+			j := i + 1
+			for j < len(s) && isIdentChar(s[j]) {
+				j++
+			}
+			fn(s[i:j], i)
+			i = j
+		default:
+			i++
+		}
+	}
+}
+
+// inStringLiteral は lines の文字列の中に name が語として出てくるか（`"[^"]*\bname\b[^"]*"` の形）。
+func inStringLiteral(lines []string, name string) bool {
+	var re *regexp.Regexp
+	for _, l := range lines {
+		if !strings.Contains(l, name) || !strings.Contains(l, "\"") {
+			continue
+		}
+		if re == nil {
+			re = regexp.MustCompile(`"[^"]*\b` + regexp.QuoteMeta(name) + `\b[^"]*"`)
+		}
+		if re.MatchString(l) {
+			return true
+		}
+	}
+	return false
 }
 
 // inSameNamed は line 行が name という名前の関数の本体の中か。
@@ -276,10 +393,18 @@ func inFuncRanges(frs []search.FuncRange, line int) bool {
 // signatureNameLine は関数の範囲のうち、名前が書かれている行（前のコメントや戻り値の型の
 // 行を含むことがあるので、名前の直後に ( がある最初の行）。
 func signatureNameLine(lines []string, fr search.FuncRange) int {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(fr.Name) + `\s*\(`)
 	for i := fr.Start; i <= fr.End && i <= len(lines); i++ {
-		if re.MatchString(lines[i-1]) {
-			return i
+		l := lines[i-1]
+		for off := 0; off < len(l); {
+			k := wordIndex(l[off:], fr.Name)
+			if k < 0 {
+				break
+			}
+			rest := strings.TrimLeft(l[off+k+len(fr.Name):], " \t")
+			if strings.HasPrefix(rest, "(") {
+				return i
+			}
+			off += k + len(fr.Name)
 		}
 	}
 	return fr.Start
@@ -292,34 +417,6 @@ var (
 	rePastedAfter  = regexp.MustCompile(`##\s*([A-Za-z_]\w+)`)
 	rePastedBefore = regexp.MustCompile(`([A-Za-z_]\w+)\s*##`)
 )
-
-// pastedFragments は、ツリーのマクロが ## でつなぐ名前の断片（`_name##_map_lookup_batch` の
-// `_map_lookup_batch`）。その断片で始まるか終わる関数は、文字に名前が出なくても、マクロが
-// 組み立てた名前で使われているかもしれない。
-func (e *Engine) pastedFragments(ctx context.Context) []string {
-	ms, err := search.Search(ctx, search.Options{
-		Pattern: `##`, Dir: e.Root, Regex: false, CaseSensitive: true,
-		FileGlob: sourceGlob, ContextLines: -1,
-	})
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, m := range ms {
-		for _, re := range []*regexp.Regexp{rePastedAfter, rePastedBefore} {
-			for _, g := range re.FindAllStringSubmatch(m.Text, -1) {
-				// 短い断片はマクロの引数の名前（x##_fn の x）のことが多い。`_` を含むもの
-				// （op_##n の op_、x##_fn の _fn）は短くても名前の一部
-				if f := g[1]; !seen[f] && pastedPart(f) {
-					seen[f] = true
-					out = append(out, f)
-				}
-			}
-		}
-	}
-	return out
-}
 
 // pasteCand は、関数の名前を ## でつないで作るときの断片と、残りの部分（マクロの引数として
 // 渡されるはずの名前）。
@@ -460,4 +557,64 @@ func (e *Engine) includedSources(ctx context.Context) map[string]string {
 		}
 	}
 	return out
+}
+
+// parallelEach は 0..n-1 を、コアの数だけの goroutine で fn に渡す。fn が false を返したら
+// （時間切れなど）、その goroutine は次を取らずに終わる。
+func parallelEach(n int, fn func(i int) bool) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < max(1, min(n, runtime.GOMAXPROCS(0))); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n || !fn(i) {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// markCompiledOut は、定義が #if の中にある行に条件を付け、コンパイルされないと分かる
+// ものに理由を付ける。分かるのは、#if 0、ツリーのどこでも設定されないフラグだけで決まる
+// 単純な条件（#ifdef NOT_USED）、ビルドの設定（--config など）で偽になる条件。
+func (e *Engine) markCompiledOut(ctx context.Context, fs []UnusedFunc) {
+	if len(fs) == 0 {
+		return
+	}
+	locs := make([]Loc, len(fs))
+	for i, f := range fs {
+		locs[i] = Loc{File: f.File, Line: f.Line}
+	}
+	for i, c := range e.condNotes(ctx, locs) {
+		if c == nil {
+			continue
+		}
+		fs[i].If = c.If
+		switch {
+		case hasZeroCond(c.If):
+			fs[i].CompiledOut = "under #if 0"
+		case c.Built == "no":
+			fs[i].CompiledOut = "the build profile turns this #if off"
+			if len(c.By) > 0 {
+				fs[i].CompiledOut += " (" + strings.Join(c.By, ", ") + ")"
+			}
+		case c.Likely == "off" && len(c.Unset) > 0:
+			fs[i].CompiledOut = strings.Join(c.Unset, ", ") + " is set nowhere in the tree (no #define, no build-file option)"
+		}
+	}
+}
+
+// hasZeroCond は条件の並びに、いつも偽の #if 0（#if (0)、#if false は数えない）があるか。
+func hasZeroCond(conds []string) bool {
+	for _, c := range conds {
+		if t := strings.TrimSpace(c); t == "0" || t == "elif 0" {
+			return true
+		}
+	}
+	return false
 }

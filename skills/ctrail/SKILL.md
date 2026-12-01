@@ -265,7 +265,9 @@ the lines logged with it (detail, context) and run `logsite` on those, or narrow
 - **`unused`** reads a static function's own file, including files it includes from its own
   folder. A listed function means no use was seen there; names built with `##` and uses in
   generated files missing from the tree go under "may be used", and those can still be used.
-  Neither proves that deleting the function is safe.
+  Neither proves that deleting the function is safe. A row under `#if` shows the condition;
+  "compiled out" (`#if 0`, `#ifdef NOT_USED` with the flag set nowhere, off in the profile)
+  means the function is not built at all, which is a different finding from "no use seen".
 - **`targets` by position** counts members in the order the struct declares them; a nested
   struct in the body can shift the count, so open a `by position` line before relying on it.
 - **`logsite`** matches the fixed parts of the text against format strings in the order

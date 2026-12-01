@@ -24,5 +24,5 @@ int main(void)
     return used_fn() + CALL(pasted);
 }
 
-// want unused-global lib = dead_fn self_rec
-// want unused-global-maybe lib = api_fn:declared asm_fn:named pasted_fn:a
+// want unused-global lib = dead_fn self_rec irish_ISO_close_env
+// want unused-global-maybe lib = api_fn:declared asm_fn:named pasted_fn:a irish_ISO_create_env:a

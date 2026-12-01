@@ -39,6 +39,7 @@ import (
 //	// want refs-type NAME TYPE = f g  そのstruct のメンバーとして NAME に書き込む関数の集合
 //	// want refs-type-any NAME TYPE = f g  そのstruct のメンバーとして NAME を使う（読み書き問わず）関数の集合
 //	// want unused DIR|FILE = f g      使われていない static 関数の集合
+//	// want unused-out DIR|FILE = f g  使われていない static 関数のうち、コンパイルされないと分かるもの
 //	// want unused-global DIR = f g     --global で使われていない外部リンケージの関数の集合
 //	// want unused-global-maybe DIR = f:理由の頭の語 g:...  --global で「たぶん」になる関数
 //	// want callers-arg NAME N = v w   呼び出しが N 番目の引数に渡している式の集合
@@ -415,14 +416,14 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			files = append(files, lv.Files...)
 		}
 		return setString(files), nil
-	case "unused":
+	case "unused", "unused-out":
 		r, err := e.Unused(ctx, arg(0))
 		if err != nil {
 			return "", err
 		}
 		var names []string
 		for _, f := range r.Funcs {
-			if f.Maybe == "" {
+			if c.query == "unused" && f.Maybe == "" || c.query == "unused-out" && f.CompiledOut != "" {
 				names = append(names, f.Func)
 			}
 		}

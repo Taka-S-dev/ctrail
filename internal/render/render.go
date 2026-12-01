@@ -1903,7 +1903,7 @@ func Unused(r engine.UnusedResult) string {
 		if f.Marked {
 			mark = "  (marked __maybe_unused)"
 		}
-		b.line("  %s  %s%s", loc(f.File, f.Line), f.Func, mark)
+		b.line("  %s  %s%s%s", loc(f.File, f.Line), f.Func, mark, unusedCond(f))
 	}
 	if len(maybe) > 0 {
 		b.line("may be used:")
@@ -1912,14 +1912,26 @@ func Unused(r engine.UnusedResult) string {
 				b.more(i, len(maybe))
 				break
 			}
-			b.line("  %s  %s  (%s)", loc(f.File, f.Line), f.Func, f.Maybe)
+			b.line("  %s  %s  (%s)%s", loc(f.File, f.Line), f.Func, f.Maybe, unusedCond(f))
 		}
 	}
 	if len(r.Funcs) > 0 && !r.Global {
-		b.line("static functions are callable only from their own file, and nothing in the file names these (uses under #if 0 and in comments do not count; a call built with ## would not show)")
+		b.line("static functions are callable only from their own file, and nothing in the file names these (uses under #if 0 and in comments do not count; names that macros in the tree build with ## are listed under may be used)")
 	}
 	b.hint(r.Hint)
 	return b.String()
+}
+
+// unusedCond は unused の行に付ける #if の条件。コンパイルされないと分かれば、その理由。
+func unusedCond(f engine.UnusedFunc) string {
+	if len(f.If) == 0 && f.CompiledOut == "" {
+		return ""
+	}
+	s := "  [under #if " + strings.Join(f.If, " && ")
+	if f.CompiledOut != "" {
+		s += "; compiled out: " + f.CompiledOut
+	}
+	return s + "]"
 }
 
 func Logsite(r engine.LogsiteResult) string {

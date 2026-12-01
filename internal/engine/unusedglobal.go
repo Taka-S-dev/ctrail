@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
@@ -64,16 +65,24 @@ func (e *Engine) unusedGlobal(ctx context.Context, res *UnusedResult, files []st
 	res.Global = true
 	res.Excluded = map[string]int{}
 	deadline := time.Now().Add(unusedBudget)
-	var cands []globalCand
-	for _, f := range files {
+	pastes := e.startPasteScan(ctx)
+	// ファイルごとの関数の一覧は互いに依らないので、コアの数だけ並べて読む
+	type perFile struct {
+		cands    []globalCand
+		excluded []string
+		done     bool
+	}
+	per := make([]perFile, len(files))
+	parallelEach(len(files), func(i int) bool {
 		if ctx.Err() != nil || time.Now().After(deadline) {
-			res.Truncated = true
-			break
+			return false
 		}
-		res.Files++
+		f := files[i]
+		pf := &per[i]
+		pf.done = true
 		lines, err := search.CachedLines(f)
 		if err != nil {
-			continue
+			return true
 		}
 		for _, fr := range search.CachedFunctionRanges(f) {
 			// C++ のメソッド（A::f）は名前だけでは参照と結べない
@@ -81,22 +90,35 @@ func (e *Engine) unusedGlobal(ctx context.Context, res *UnusedResult, files []st
 				continue
 			}
 			nl := signatureNameLine(lines, fr)
-			if isStaticDef(f, nl) {
+			if isStaticIn(lines, nl) {
 				continue
 			}
 			sig := strings.Join(lines[fr.Start-1:nl], " ")
 			switch {
 			case entryNames[fr.Name]:
-				res.Excluded[reasonEntry]++
+				pf.excluded = append(pf.excluded, reasonEntry)
 				continue
 			case reCtorMark.MatchString(sig):
-				res.Excluded[reasonCtor]++
+				pf.excluded = append(pf.excluded, reasonCtor)
 				continue
 			case reExportMark.MatchString(sig):
-				res.Excluded[reasonExported]++
+				pf.excluded = append(pf.excluded, reasonExported)
 				continue
 			}
-			cands = append(cands, globalCand{name: fr.Name, file: e.Rel(f), line: nl, start: fr.Start, end: fr.End, sig: sig})
+			pf.cands = append(pf.cands, globalCand{name: fr.Name, file: e.Rel(f), line: nl, start: fr.Start, end: fr.End, sig: sig})
+		}
+		return true
+	})
+	var cands []globalCand
+	for _, pf := range per {
+		if !pf.done {
+			res.Truncated = true
+			continue
+		}
+		res.Files++
+		cands = append(cands, pf.cands...)
+		for _, r := range pf.excluded {
+			res.Excluded[r]++
 		}
 	}
 	res.Candidates = len(cands)
@@ -118,19 +140,29 @@ func (e *Engine) unusedGlobal(ctx context.Context, res *UnusedResult, files []st
 	}
 	var left []globalCand
 	protoAt := map[string][]search.RefLine{} // 名前 → プロトタイプ宣言の行（API の印を見る）
-	for _, c := range cands {
-		used, protos := e.globalUsed(c, bodies[c.name], refs[c.name])
-		if used {
+	// 参照の行を読むのも候補ごとに並べる。CodeLines はファイルごとに 1 回だけ作る
+	codes := &codeLinesMemo{m: map[string][]string{}}
+	usedBy := make([]bool, len(cands))
+	protosBy := make([][]search.RefLine, len(cands))
+	parallelEach(len(cands), func(i int) bool {
+		c := cands[i]
+		usedBy[i], protosBy[i] = e.globalUsed(c, bodies[c.name], refs[c.name], codes)
+		return true
+	})
+	for i, c := range cands {
+		if usedBy[i] {
 			continue
 		}
-		protoAt[c.name] = protos
+		protoAt[c.name] = protosBy[i]
 		left = append(left, c)
 	}
-	// 書き出しのリストとデータの表、アセンブリにある名前を、それぞれ 1 回の検索で引く
-	listed := e.namesInFiles(ctx, left, exportListGlob)
-	inAsm := e.namesInFiles(ctx, left, asmGlob)
-	pasted := e.pastedFragments(ctx)
-	var pc [][]pasteCand
+	// 書き出しのリストとデータの表、アセンブリにある名前を、それぞれ 1 回の検索で引く（同時に）
+	var listed, inAsm map[string]bool
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); listed = e.namesInFiles(ctx, left, exportListGlob) }()
+	go func() { defer wg.Done(); inAsm = e.namesInFiles(ctx, left, asmGlob) }()
+	wg.Wait()
 	missing := map[string]string{} // ファイル → 取り込んでいるのにツリーに無いヘッダー
 	for _, c := range left {
 		if listed[c.name] {
@@ -164,16 +196,16 @@ func (e *Engine) unusedGlobal(ctx context.Context, res *UnusedResult, files []st
 			u.Maybe = "named inside a string (alias, asm or a lookup by name?)"
 		}
 		res.Funcs = append(res.Funcs, u)
-		pc = append(pc, pasteCands(c.name, pasted))
 	}
-	e.markPasted(ctx, res.Funcs, pc)
+	e.markPastedNames(ctx, pastes, res.Funcs, false)
+	e.markCompiledOut(ctx, res.Funcs)
 	res.Elapsed = time.Since(t0).Round(time.Millisecond).String()
 	return nil
 }
 
 // globalUsed は c が使われているか。refs は参照の索引にある c の名前の出現。使っていない
 // ときは、出現のうちプロトタイプ宣言だったものを返す。
-func (e *Engine) globalUsed(c globalCand, same []globalCand, refs []search.RefLine) (bool, []search.RefLine) {
+func (e *Engine) globalUsed(c globalCand, same []globalCand, refs []search.RefLine, codes *codeLinesMemo) (bool, []search.RefLine) {
 	reName := regexp.MustCompile(`\b` + regexp.QuoteMeta(c.name) + `\b`)
 	reProto := regexp.MustCompile(`\b` + regexp.QuoteMeta(c.name) + `\s*\([^{;]*;\s*$`)
 	var protos []search.RefLine
@@ -193,7 +225,7 @@ func (e *Engine) globalUsed(c globalCand, same []globalCand, refs []search.RefLi
 		if err != nil || r.Line < 1 || r.Line > len(lines) {
 			continue
 		}
-		code := search.CodeLines(lines)
+		code := codes.get(abs, lines)
 		l := code[r.Line-1]
 		loc := reName.FindStringIndex(l)
 		if loc == nil {
@@ -215,6 +247,26 @@ func (e *Engine) globalUsed(c globalCand, same []globalCand, refs []search.RefLi
 		return true, nil
 	}
 	return false, protos
+}
+
+// codeLinesMemo はファイル → CodeLines の控え（1 回の問い合わせの中だけ、並べて使う）。
+type codeLinesMemo struct {
+	mu sync.Mutex
+	m  map[string][]string
+}
+
+func (c *codeLinesMemo) get(abs string, lines []string) []string {
+	c.mu.Lock()
+	code, ok := c.m[abs]
+	c.mu.Unlock()
+	if ok && len(code) == len(lines) {
+		return code
+	}
+	code = search.CodeLines(lines)
+	c.mu.Lock()
+	c.m[abs] = code
+	c.mu.Unlock()
+	return code
 }
 
 // namesInFiles は cands の名前のうち、glob に合うファイルに語として出てくるもの。
