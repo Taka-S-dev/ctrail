@@ -26,7 +26,7 @@ func TestContextElisionHintRunsInCLI(t *testing.T) {
 	if code := Main([]string{"--root", dir, "context", "a.c:1"}, &out, &errOut); code != 0 {
 		t.Fatalf("context: code=%d stderr=%q", code, errOut.String())
 	}
-	m := regexp.MustCompile(`left out \(([a-z]+ \S+)\)`).FindStringSubmatch(out.String())
+	m := regexp.MustCompile(`skipped \(([a-z]+ \S+)\)`).FindStringSubmatch(out.String())
 	if m == nil {
 		t.Fatalf("want a hint on the elided lines, got:\n%s", out.String())
 	}

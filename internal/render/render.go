@@ -1831,8 +1831,83 @@ func Fit(text string, max int) string {
 	return out
 }
 
-func Context(r engine.ContextResult) string {
-	var b buf
+func Context(r engine.ContextResult) string { return ContextFit(r, 0) }
+
+// ContextFit は context の答えを max 文字（0 なら切らない）に収める。全体を後ろから切ると
+// 呼び出し先・呼び出し元・型（context を使う理由）が消えて本体だけが残るので、部分ごとに
+// 予算を割る: 頭（シグネチャ）・呼び出し先の上位・呼び出し元の上位・型は最小限を残し、
+// 本体から縮める。余れば一覧を元の長さに戻す。
+func ContextFit(r engine.ContextResult, max int) string {
+	n := utf8.RuneCountInString
+	draw := func(f func(*buf)) string {
+		var b buf
+		f(&b)
+		return b.String()
+	}
+	all := len(r.Callees) + len(r.Through) + len(r.Callers)
+	lists := func(nCalls, nThrough, nCallers int) string {
+		return draw(func(b *buf) { contextLists(b, r, nCalls, nThrough, nCallers) })
+	}
+	headText := draw(func(b *buf) { contextHead(b, r, 0) })
+	tail := draw(func(b *buf) { contextTail(b, r) })
+	full := lists(all, all, all)
+	bodyAll := draw(func(b *buf) { contextBody(b, r, false, 0) })
+	if max <= 0 || n(headText)+n(bodyAll)+n(full)+n(tail) <= max {
+		return headText + bodyAll + full + tail
+	}
+	// 頭のコメントは短くする。一覧の最小限（呼び出し先 8、関数ポインタ 3、呼び出し元 5。
+	// 入らなければもっと少なく）を先に取る
+	// 行も長い条件や理由の分を切る（行の頭の名前と場所を残す。hint の行は切らない）
+	clipLines := func(t string) string {
+		var out strings.Builder
+		for _, l := range strings.Split(strings.TrimRight(t, "\n"), "\n") {
+			if rs := []rune(l); len(rs) > 140 && !strings.HasPrefix(l, "hint:") {
+				l = string(rs[:139]) + "…"
+			}
+			out.WriteString(l + "\n")
+		}
+		return out.String()
+	}
+	headText = clipLines(draw(func(b *buf) { contextHead(b, r, 160) }))
+	tail = clipLines(tail)
+	lists = func(nCalls, nThrough, nCallers int) string {
+		return clipLines(draw(func(b *buf) { contextLists(b, r, nCalls, nThrough, nCallers) }))
+	}
+	nc, nt, nr := 8, 3, 5
+	minLists := lists(nc, nt, nr)
+	for _, k := range [][3]int{{5, 2, 3}, {3, 1, 2}} {
+		if n(headText)+n(tail)+n(minLists)+200 <= max {
+			break
+		}
+		nc, nt, nr = k[0], k[1], k[2]
+		minLists = lists(nc, nt, nr)
+	}
+	if n(headText)+n(tail)+n(minLists)+200 > max {
+		// まだ入らなければ、コメントを落とす（シグネチャは残す）
+		headText = clipLines(draw(func(b *buf) { contextHead(b, r, -1) }))
+	}
+	room := max - n(headText) - n(tail) - n(minLists) - 200
+	bodyText := draw(func(b *buf) { contextBody(b, r, true, room) })
+	room -= n(bodyText)
+	// 余りで一覧を戻す（呼び出し先、呼び出し元、関数ポインタの順に）
+	listText := minLists
+	for _, step := range []func(){func() { nc = all }, func() { nr = all }, func() { nt = all }} {
+		pc, pt, pr := nc, nt, nr
+		step()
+		t := lists(nc, nt, nr)
+		if n(t)-n(listText) > room {
+			nc, nt, nr = pc, pt, pr
+			continue
+		}
+		room -= n(t) - n(listText)
+		listText = t
+	}
+	return headText + bodyText + listText + tail
+}
+
+// contextHead は見出しとシグネチャとコメント。doc が 0 より大きければコメントをその長さで
+// 切り、負ならコメントを書かない。
+func contextHead(b *buf, r engine.ContextResult, doc int) {
 	defs := ""
 	if r.Defs > 1 {
 		defs = fmt.Sprintf(", %d definitions of this name", r.Defs)
@@ -1841,22 +1916,50 @@ func Context(r engine.ContextResult) string {
 	if r.Def.Sig != "" {
 		b.line("  %s", r.Def.Sig)
 	}
-	if r.Def.Doc != "" {
-		b.line("  // %s", r.Def.Doc)
+	if r.Def.Doc != "" && doc >= 0 {
+		d := r.Def.Doc
+		if doc > 0 {
+			d = clip(d, doc)
+		}
+		b.line("  // %s", d)
 	}
+}
+
+// contextBody は本体を書く。limit なら room 文字に収まる所まで書き、残りは読み方の印にする。
+func contextBody(b *buf, r engine.ContextResult, limit bool, room int) {
+	start := b.Len()
 	b.line("body:")
+	cut := func(from int) {
+		last := r.Body[len(r.Body)-1].End
+		b.line("      ... lines %d-%d not shown to fit --max-chars (read %s:%d-%d)", from, last, r.Def.File, from, last)
+	}
 	for _, c := range r.Body {
 		if c.Elided {
-			b.line("      ... lines %d-%d left out (read %s:%d-%d)", c.Start, c.End, r.Def.File, c.Start, c.End)
+			if limit && b.Len()-start > room {
+				cut(c.Start)
+				return
+			}
+			b.line("      ... %d line(s) skipped (read %s:%d-%d)", c.End-c.Start+1, r.Def.File, c.Start, c.End)
 			continue
 		}
 		for i, l := range strings.Split(c.Text, "\n") {
+			if limit && b.Len()-start > room {
+				cut(c.Start + i)
+				return
+			}
 			b.line("%6d  %s", c.Start+i, l)
 		}
 	}
+}
+
+func contextLists(b *buf, r engine.ContextResult, nCalls, nThrough, nCallers int) {
 	if len(r.Callees) > 0 {
-		b.line("calls (worth following):")
-		for _, c := range r.Callees {
+		b.line("calls (worth following, most interesting first):")
+		for i, c := range r.Callees {
+			if i == nCalls {
+				b.line("  ... %d more (--max-chars; `callees %s` lists them)", len(r.Callees)-i, r.Func)
+				break
+			}
 			where := ""
 			if c.Def != nil {
 				where = loc(c.Def.File, c.Def.Line)
@@ -1871,12 +1974,16 @@ func Context(r engine.ContextResult) string {
 			if c.Why != "" {
 				extra += "  [" + c.Why + "]"
 			}
-			b.line("  %5d %s  %s  %s%s%s", c.CallLine, c.Name, c.Confidence, where, extra, when(c.When))
+			b.line("  %5d %s  %s  %s%s%s%s", c.CallLine, c.Name, c.Confidence, where, extra, when(c.When), cond(c.Cond))
 		}
 	}
 	if len(r.Through) > 0 {
 		b.line("through function pointers:")
-		for _, h := range r.Through {
+		for i, h := range r.Through {
+			if i == nThrough {
+				b.line("  ... %d more (--max-chars)", len(r.Through)-i)
+				break
+			}
 			to := "targets unknown"
 			if len(h.Targets) > 0 {
 				to = strings.Join(h.Targets, ", ")
@@ -1890,7 +1997,11 @@ func Context(r engine.ContextResult) string {
 	}
 	if len(r.Callers) > 0 {
 		b.line("called by:")
-		for _, n := range r.Callers {
+		for i, n := range r.Callers {
+			if i == nCallers {
+				b.line("  ... %d more (--max-chars; `callers %s` lists them)", len(r.Callers)-i, r.Func)
+				break
+			}
 			name := n.Func
 			if name == "" {
 				name = "(registration)"
@@ -1917,6 +2028,9 @@ func Context(r engine.ContextResult) string {
 	} else {
 		b.line("called by: none found (function pointers and macros can hide callers)")
 	}
+}
+
+func contextTail(b *buf, r engine.ContextResult) {
 	if len(r.Types) > 0 {
 		b.line("types in the signature:")
 		for _, t := range r.Types {
@@ -1938,7 +2052,6 @@ func Context(r engine.ContextResult) string {
 		}
 	}
 	b.hint(r.Hint)
-	return b.String()
 }
 
 // contextSection は名前の部分の取れ具合（無ければ ok）。

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Taka-S-dev/ctrail/internal/engine"
 	"github.com/Taka-S-dev/ctrail/internal/render"
@@ -838,7 +839,13 @@ func cmdContext(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Context(r) })
+	// --max-chars は部分ごとに割る（本体から縮め、呼び出し先・呼び出し元を残す）。索引が
+	// 古い注意の行の分は先に引いておく
+	max := *c.maxChars
+	if max > 0 {
+		max -= utf8.RuneCountInString(c.indexWarning(r)) + 1
+	}
+	return c.emit(r, func() string { return render.ContextFit(r, max) })
 }
 
 func cmdUnused(ctx context.Context, c *call) error {

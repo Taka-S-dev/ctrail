@@ -778,7 +778,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outGraph(e, in.JSONOpt, in.GraphOpt, r, func() string { return render.States(r) }, func(f string) string { return render.StatesGraph(r, f) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "context", Description: "Start here to understand one function: its signature and comment, the body (long bodies keep the head and the lines with calls and returns, with the left-out ranges named), the calls worth following, the functions its calls through function pointers can reach, its callers with the conditions they call it under, and the structs in its signature. One call instead of def + body + callees + callers + targets. words=[A,B,C] reads several functions at once, led by the call paths linking each to the next (either direction)."},
+	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "context", Description: "Start here to understand one function: its signature and comment, the body (long bodies keep the structurally important lines across the whole function: the head, critical sections, lock and unlock, WAL and journal calls, error sites, gotos and labels, returns and the interesting calls, with the skipped ranges counted and named), the calls worth following ranked by interest, the functions its calls through function pointers can reach, its callers with the conditions they call it under, and the structs in its signature. One call instead of def + body + callees + callers + targets. words=[A,B,C] reads several functions at once, led by the call paths linking each to the next (either direction)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in contextIn) (*mcp.CallToolResult, any, error) {
 			if len(in.Words) > 0 {
 				r, err := e.ContextMany(ctx, in.Words)
@@ -791,7 +791,13 @@ func register(s *mcp.Server, e *engine.Engine) {
 			if err != nil {
 				return nil, nil, err
 			}
-			return outIndexed(e, in.JSONOpt, r, func() string { return render.Context(r) })
+			// 上限は部分ごとに割る（本体から縮め、呼び出し先・呼び出し元を残す）
+			max := in.MaxChars
+			if max <= 0 {
+				max = mcpMaxChars
+			}
+			max -= utf8.RuneCountInString(e.StaleWarning())
+			return outIndexed(e, in.JSONOpt, r, func() string { return render.ContextFit(r, max) })
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "logsite", Description: "From a pasted log line or error message to the source lines that print it. Values (numbers, paths, quoted parts) may stay in the text: it searches the plain words, joins the C string literals of each statement (adjacent literals, escapes, PRIu64-style macros, _() and gettext_noop), and scores how much of the format matches the text in order, so the format wins over lines that only share a word. A format string (with %s, %d) is accepted too. Each place comes with the function, the call (ereport > errmsg, printk, pr_err), the log level when visible, the if/case it runs under and #if conditions. A message printed inside a wrapper's prefix (ext4_error's %pV) names that wrapper; an entry of a message table (OpenSSL reason strings) lists the code that raises it by its key. Many equally good places means the same text is printed from several sites."},

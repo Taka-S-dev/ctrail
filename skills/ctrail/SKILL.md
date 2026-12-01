@@ -32,9 +32,11 @@ them: re-read those files (or update the index) and trust the rest; when it says
 in the answer have not changed, the stale part of the tree is elsewhere.
 
 To understand one function, start with `context F`: signature and comment, the body (long
-ones keep the head and the lines with calls and returns, and name the left-out ranges), the
-calls worth following, where its calls through function pointers go, its callers with the
-conditions they call it under, and the structs in its signature — in one answer.
+ones keep the key lines across the whole function — critical sections, locks, WAL and journal
+calls, error sites, gotos, returns and the interesting calls — and count and name the skipped
+ranges), the calls worth following ranked most interesting first, where its calls through
+function pointers go, its callers with the conditions they call it under, and the structs in
+its signature — in one answer.
 
 When the build matters (code under `#ifdef CONFIG_X`, `USE_SSL`), pass the build's config
 instead of guessing: `--config .config`, `--config include/generated/autoconf.h` or

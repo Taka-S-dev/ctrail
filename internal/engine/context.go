@@ -12,18 +12,22 @@ import (
 
 // context は「関数 X を理解するのに要るもの」を 1 回で返す。def・body・callees・callers・
 // targets・members を別々に呼ぶと往復が増え、どれを呼ぶかの判断もエージェントに残る。
-// 長い関数の本体は、頭と、呼び出しや return のある行の前後だけを残し、省いた所に
-// 読み方（read FILE:a-b）を書く。
+// 長い関数の本体は、関数全体から形の要になる行（頭、クリティカルセクション、ロック、
+// WAL・ジャーナルの書き込み、エラーの所、goto とラベル、return、読みに行く価値のある呼び出し）
+// を残し、間の退屈な行を省いて、省いた行数と読み方（read FILE:a-b）を書く。
 
 // ContextResult は1つの関数の読みどころ。
 type ContextResult struct {
-	Func    string        `json:"func"`
-	Def     Def           `json:"def"`
-	Defs    int           `json:"defs"` // 同じ名前の定義の数
-	Cond    *Cond         `json:"cond,omitempty"`
-	Body    []BodyChunk   `json:"body"`
-	Lines   int           `json:"lines"` // 本体の行数
+	Func  string      `json:"func"`
+	Def   Def         `json:"def"`
+	Defs  int         `json:"defs"` // 同じ名前の定義の数
+	Cond  *Cond       `json:"cond,omitempty"`
+	Body  []BodyChunk `json:"body"`
+	Lines int         `json:"lines"` // 本体の行数
+	// Callees は読みに行く価値の高い順の呼び出し先（名前ごとに 1 件、最大 20）。
+	// Omitted は並べなかった呼び出し先の名前の数
 	Callees []Callee      `json:"callees"`
+	Omitted int           `json:"callees_omitted,omitempty"`
 	Through []ContextHop  `json:"through,omitempty"` // 関数ポインタを通す呼び出しと、その行き先
 	Callers []CallerNode  `json:"callers"`
 	Types   []ContextType `json:"types,omitempty"`
@@ -74,9 +78,11 @@ type ContextType struct {
 }
 
 const (
-	contextFullBody   = 80 // これより短い本体はそのまま
-	contextHeadLines  = 20
-	contextKeepLines  = 70
+	contextFullBody  = 80 // これより短い本体はそのまま
+	contextHeadLines = 8
+	// contextKeepLines は長い本体で見せる行の上限（要の行が多ければ、優先度の低いものから
+	// 落とす）。前後の行と、短い隙間を埋める行はこの残りで足す
+	contextKeepLines  = 140
 	contextMaxCallers = 15
 	contextMaxCallees = 20
 	contextMaxHops    = 6
@@ -154,9 +160,19 @@ func (e *Engine) Context(ctx context.Context, word, file string, line int) (Cont
 		}
 	}
 
-	for _, c := range callees.Callees {
-		if c.Follow && len(res.Callees) < contextMaxCallees {
-			res.Callees = append(res.Callees, c)
+	res.Callees, res.Omitted = contextCallees(callees.Callees)
+	if res.Omitted > 0 {
+		for i := range res.Sections {
+			sec := &res.Sections[i]
+			if sec.Name != "callees" || sec.State == SectionFailed {
+				continue
+			}
+			why := contextOmitReason(name, len(res.Callees), res.Omitted)
+			if sec.Reason != "" {
+				why = sec.Reason + "; " + why
+			}
+			sec.State, sec.Reason = SectionPartial, why
+			res.Truncated = true
 		}
 	}
 	res.Callers = callers.Callers
@@ -181,45 +197,27 @@ func (e *Engine) Context(ctx context.Context, word, file string, line int) (Cont
 		res.Through = append(res.Through, hop)
 	}
 
-	// 見せる行: 短い本体は全部。長い本体は頭と、呼び出し・return・関数ポインタの行の前後
-	keep := map[int]bool{}
+	// 見せる行: 短い本体は全部。長い本体は関数全体から要の行を選ぶ
+	var keep map[int]bool
 	if res.Lines <= contextFullBody {
+		keep = map[int]bool{}
 		for i := b.Start; i <= b.End; i++ {
 			keep[i] = true
 		}
 	} else {
-		// 先に頭・呼び出し・return・関数ポインタの行そのものと最後の行を、次にその前後の行を
-		// 入れる。上限は前後の行から削る（行の順に削ると、長い関数の後ろの呼び出しが消える）
-		in := func(n int) bool { return n >= b.Start && n <= b.End }
-		var core []int
-		for i := b.Start; i < b.Start+contextHeadLines && i <= b.End; i++ {
-			core = append(core, i)
-		}
-		for _, c := range res.Callees {
-			core = append(core, c.CallLine)
-		}
-		for _, h := range res.Through {
-			core = append(core, h.Line)
-		}
-		reRet := regexp.MustCompile(`^\s*return\b`)
-		for i := b.Start; i <= b.End && i <= len(lines); i++ {
-			if reRet.MatchString(lines[i-1]) {
-				core = append(core, i)
+		var calls, others []int
+		for _, c := range callees.Callees {
+			switch {
+			case c.Worth:
+				calls = append(calls, c.CallLine)
+			case c.Follow:
+				others = append(others, c.CallLine)
 			}
 		}
-		core = append(core, b.End)
-		for _, n := range core {
-			if in(n) {
-				keep[n] = true
-			}
+		for _, ic := range callees.Indirect {
+			calls = append(calls, ic.CallLine)
 		}
-		for _, n := range core {
-			for _, m := range []int{n - 1, n + 1} {
-				if in(m) && !keep[m] && len(keep) < contextKeepLines {
-					keep[m] = true
-				}
-			}
-		}
+		keep = bodyKeep(lines, b.Start, b.End, defLine, calls, others)
 	}
 	for i := b.Start; i <= b.End && i <= len(lines); {
 		if keep[i] {
@@ -283,15 +281,6 @@ func contextSections(name string, callees CalleesResult, calleesErr error, calle
 	var ce []string
 	if callees.Truncated {
 		ce = append(ce, "the callee scan was cut short")
-	}
-	follow := 0
-	for _, c := range callees.Callees {
-		if c.Follow {
-			follow++
-		}
-	}
-	if follow > contextMaxCallees {
-		ce = append(ce, "cut at "+strconv.Itoa(contextMaxCallees)+" of "+strconv.Itoa(follow)+"; `callees "+name+"` lists them all")
 	}
 
 	var th []string
