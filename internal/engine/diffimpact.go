@@ -36,15 +36,26 @@ type Seed struct {
 	Lines string `json:"lines,omitempty"`
 }
 
-// DiffFunc は差分から届く関数1つ。
+// DiffFunc は差分から届く関数1つ。impact NAME の段の行と同じ形で、どこから来たかを読める
+// ように、すぐ下の段の名前（From）と、届いた変更（Changes）を持つ。
 type DiffFunc struct {
-	Func  string   `json:"func"`
-	File  string   `json:"file"`
-	Line  int      `json:"line,omitempty"`
-	Depth int      `json:"depth"` // 起点からの段（一番近い起点からの）
-	From  []string `json:"from"`  // 届いた起点の名前
-	Entry bool     `json:"entry,omitempty"`
-	Cond  *Cond    `json:"cond,omitempty"`
+	Func  string `json:"func"`
+	File  string `json:"file"`
+	Line  int    `json:"line,omitempty"`
+	Depth int    `json:"depth"` // 起点からの段（一番近い起点からの）
+	// From はこの関数が呼んでいる（使っている）、すぐ下の段の名前。一番近い段から
+	// 届いたものを、最大 5 つ
+	From []string `json:"from"`
+	// How は From との関係が呼び出しでないときの言い方（impact の段の行と同じ）
+	How      string `json:"how,omitempty"`
+	CallLine int    `json:"call_line,omitempty"`
+	// Changes は届いた変更（起点）の名前
+	Changes []string `json:"changes"`
+	// Table は関数ではなく関数ポインタの表
+	Table       bool  `json:"table,omitempty"`
+	Entry       bool  `json:"entry,omitempty"`
+	PointerOnly bool  `json:"pointer_only,omitempty"`
+	Cond        *Cond `json:"cond,omitempty"`
 }
 
 // HeaderReach はヘッダーの変更が届くソース。
@@ -235,15 +246,12 @@ var (
 	reDiffProto = regexp.MustCompile(`^(?:[A-Za-z_][\w\s*]*?[\s*])?([A-Za-z_]\w*)\s*\([^;{]*\)\s*;`)
 )
 
-const (
-	diffSeedMax     = 40
-	diffDefaultDept = 2
-)
+const diffSeedMax = 40
 
 // DiffImpactOptions は impact --diff の指定。
 type DiffImpactOptions struct {
 	Diff  string // unified diff の文字
-	Depth int    // 起点からの段（既定 2）
+	Depth int    // 起点からの段（impact NAME と同じ。既定 3）
 	Dir   string
 }
 
@@ -254,10 +262,8 @@ func (e *Engine) DiffImpact(ctx context.Context, o DiffImpactOptions) (DiffImpac
 	if len(changes) == 0 {
 		return res, errors.New("no file changes found in the diff (expected unified diff: `git diff`, `svn diff`, `diff -u`)")
 	}
+	// 段の数え方は impact NAME と同じ（起点ごとに Impact を回す。既定も同じ）
 	depth := o.Depth
-	if depth <= 0 {
-		depth = diffDefaultDept
-	}
 	seen := map[string]bool{}
 	addSeed := func(s Seed) {
 		k := s.Name + "@" + s.File
@@ -390,25 +396,30 @@ func (e *Engine) DiffImpact(ctx context.Context, o DiffImpactOptions) (DiffImpac
 		}(i, s)
 	}
 	wg.Wait()
+	// 起点ごとの段を（関数, ファイル）でまとめる。一番近い段の行を残し、同じ段から
+	// 届いたものは、すぐ下の名前を足す
 	merged := map[string]*DiffFunc{}
 	for i, r := range results {
 		res.Truncated = res.Truncated || r.Truncated
+		seed := res.Seeds[i].Name
 		for _, lv := range r.Levels {
 			for _, f := range lv.Funcs {
-				if f.Table {
-					continue
-				}
 				k := f.Func + "@" + f.File
 				d := merged[k]
-				if d == nil {
-					d = &DiffFunc{Func: f.Func, File: f.File, Line: f.Line, Depth: lv.Depth, Entry: f.Entry, Cond: f.Cond}
+				via := f.Via
+				if d == nil || lv.Depth < d.Depth {
+					changes := []string{}
+					if d != nil {
+						changes = d.Changes
+					}
+					d = &DiffFunc{Func: f.Func, File: f.File, Line: f.Line, Depth: lv.Depth, From: []string{via}, How: f.How,
+						CallLine: f.CallLine, Changes: changes, Table: f.Table, Entry: f.Entry, PointerOnly: f.PointerOnly, Cond: f.Cond}
 					merged[k] = d
+				} else if lv.Depth == d.Depth && len(d.From) < 5 && !hasString(d.From, via) {
+					d.From = append(d.From, via)
 				}
-				if lv.Depth < d.Depth {
-					d.Depth = lv.Depth
-				}
-				if len(d.From) < 5 && !hasString(d.From, res.Seeds[i].Name) {
-					d.From = append(d.From, res.Seeds[i].Name)
+				if len(d.Changes) < 5 && !hasString(d.Changes, seed) {
+					d.Changes = append(d.Changes, seed)
 				}
 			}
 		}
@@ -428,7 +439,9 @@ func (e *Engine) DiffImpact(ctx context.Context, o DiffImpactOptions) (DiffImpac
 	})
 	dirs := map[string]int{}
 	for _, f := range res.Funcs {
-		dirs[topDirs(f.File, 2)]++
+		if !f.Table {
+			dirs[topDirs(f.File, 2)]++
+		}
 	}
 	for d, n := range dirs {
 		res.ByDir = append(res.ByDir, DirCount{Dir: d, Funcs: n})

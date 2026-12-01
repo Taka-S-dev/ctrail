@@ -1679,7 +1679,17 @@ func Values(r engine.ValueResult) string {
 
 func DiffImpact(r engine.DiffImpactResult) string {
 	var b buf
-	b.line("diff: %d file(s), %d starting point(s), %d function(s) reached", len(r.Files), len(r.Seeds), len(r.Funcs))
+	tables := 0
+	for _, f := range r.Funcs {
+		if f.Table {
+			tables++
+		}
+	}
+	if tables > 0 {
+		b.line("diff: %d file(s), %d starting point(s), %d function(s) and %d pointer table(s) reached", len(r.Files), len(r.Seeds), len(r.Funcs)-tables, tables)
+	} else {
+		b.line("diff: %d file(s), %d starting point(s), %d function(s) reached", len(r.Files), len(r.Seeds), len(r.Funcs))
+	}
 	if len(r.Missing) > 0 {
 		b.line("not in the tree: %s", strings.Join(r.Missing, ", "))
 	}
@@ -1724,11 +1734,28 @@ func DiffImpact(r engine.DiffImpactResult) string {
 			continue
 		}
 		shown++
-		extra := ""
-		if f.Entry {
-			extra = "  [no callers: entry?]"
+		// impact NAME の行と同じ書き方で、すぐ下の段の名前を出す（鎖を読めるように）
+		verb := "calls"
+		switch {
+		case f.Table:
+			verb = "(pointer table) holds"
+		case f.How != "":
+			verb = f.How
 		}
-		b.line("  %s  %s  from %s%s%s", f.Func, loc(f.File, f.Line), strings.Join(f.From, ","), extra, cond(f.Cond))
+		extra := ""
+		if f.CallLine > 0 && len(f.From) == 1 {
+			extra = fmt.Sprintf(" at %d", f.CallLine)
+		}
+		if len(r.Seeds) > 1 && len(f.Changes) > 0 {
+			extra += "  [change: " + strings.Join(f.Changes, ", ") + "]"
+		}
+		if f.Entry {
+			extra += "  [no callers: entry?]"
+		}
+		if f.PointerOnly {
+			extra += "  [called only through pointers]"
+		}
+		b.line("  %s  %s  %s %s%s%s", f.Func, loc(f.File, f.Line), verb, strings.Join(f.From, ", "), extra, cond(f.Cond))
 	}
 	for _, h := range r.Headers {
 		capped := ""

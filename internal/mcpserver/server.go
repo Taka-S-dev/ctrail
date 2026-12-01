@@ -327,7 +327,7 @@ type impactIn struct {
 
 type impactDiffIn struct {
 	Diff  string `json:"diff" jsonschema:"a unified diff (git diff, svn diff, diff -u output)"`
-	Depth int    `json:"depth,omitempty" jsonschema:"levels of callers to follow from each changed function (default 2)"`
+	Depth int    `json:"depth,omitempty" jsonschema:"levels of callers to follow from each changed function, 1-6, counted as in impact (default 3)"`
 	Dir   string `json:"dir,omitempty" jsonschema:"only under this directory"`
 	JSONOpt
 }

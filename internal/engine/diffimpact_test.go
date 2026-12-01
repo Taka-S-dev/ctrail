@@ -149,3 +149,45 @@ func TestDiffImpactDeletedFile(t *testing.T) {
 		t.Errorf("want the hint to say the deleted bodies are not in the tree, got %q", r.Hint)
 	}
 }
+
+// 差分から始めても、impact NAME と同じ段の数え方で辿り、各行はすぐ下の段の名前を持つ。
+func TestDiffImpactWalksLikeImpact(t *testing.T) {
+	e := visTree(t, IndexOptions{Gtags: true, Ctags: true}, map[string]string{
+		"chain.c": "int leaf(int x)\n{\n\treturn x + 1;\n}\n" +
+			"int mid(int x) { return leaf(x); }\n" +
+			"int upper(int x) { return mid(x); }\n" +
+			"int top(int x) { return upper(x); }\n" +
+			"int main(void) { return top(1); }\n",
+	})
+	ctx := context.Background()
+	diff := "--- a/chain.c\n+++ b/chain.c\n@@ -1,4 +1,4 @@\n int leaf(int x)\n {\n-\treturn x;\n+\treturn x + 1;\n }\n"
+	r, err := e.DiffImpact(ctx, DiffImpactOptions{Diff: diff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := e.Impact(ctx, ImpactOptions{Word: "leaf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{}
+	for _, lv := range ir.Levels {
+		for _, f := range lv.Funcs {
+			want[f.Func] = lv.Depth
+		}
+	}
+	got := map[string]DiffFunc{}
+	for _, f := range r.Funcs {
+		got[f.Func] = f
+	}
+	if len(got) != len(want) {
+		t.Errorf("diff reaches %v, impact reaches %v", got, want)
+	}
+	for name, d := range want {
+		if got[name].Depth != d {
+			t.Errorf("%s: diff depth %d, impact depth %d", name, got[name].Depth, d)
+		}
+	}
+	if f := got["top"]; f.Depth != 3 || len(f.From) != 1 || f.From[0] != "upper" || len(f.Changes) != 1 || f.Changes[0] != "leaf" {
+		t.Errorf("want top at depth 3 from upper (change leaf), got %+v", f)
+	}
+}

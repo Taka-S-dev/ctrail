@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -355,14 +354,8 @@ func cmdImpact(ctx context.Context, c *call) error {
 		if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 			return err
 		}
-		// 差分からは既定を浅くする（起点が多いので）。--depth を渡したときだけそれを使う
-		depth := 0
-		c.fs.Visit(func(f *flag.Flag) {
-			if f.Name == "depth" {
-				depth = o.Depth
-			}
-		})
-		r, err := e.DiffImpact(ctx, engine.DiffImpactOptions{Diff: string(b), Depth: depth, Dir: o.Dir})
+		// 段の数え方と既定は impact NAME と同じ（起点ごとに同じ辿り方をする）
+		r, err := e.DiffImpact(ctx, engine.DiffImpactOptions{Diff: string(b), Depth: o.Depth, Dir: o.Dir})
 		if err != nil {
 			return err
 		}
