@@ -206,3 +206,33 @@ func TreeFilePath(root, rel string) (string, bool) {
 	}
 	return p, true
 }
+
+// TreeRelPath は、ツリーの中のファイルに書かれた相対の道 rel（Kconfig の source の道など）を、
+// base（root か、そのファイルのディレクトリ）からの道として root の中に解決する。絶対の道、
+// ドライブ名の付いた道、/ か \ で始まる道、UNC やデバイスの道は使わない（ファイルを調べる
+// だけでも Windows では別のホストへつなぎに行く）。字面で root の外に出る道も、ツリーの中の
+// リンクを辿ると外（や UNC）に出る道も使わない（indexedFileInTree と同じ確かめ方）。
+// ok が false の道は、調べも答えにもしないこと。
+func TreeRelPath(root, base, rel string) (string, bool) {
+	if rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || isUNCOrDevicePath(rel) ||
+		rel[0] == '/' || rel[0] == '\\' {
+		return "", false
+	}
+	p := filepath.Clean(filepath.Join(base, filepath.FromSlash(rel)))
+	if !pathWithin(root, p) || !indexedFileInTree(root, p) {
+		return "", false
+	}
+	return p, true
+}
+
+// TreeFile は root の中の決まった名前のファイル（rel は / 区切り）を、リンクを辿っても root の
+// 中に収まるときだけ返す（build/compile_commands.json の build がツリーの外へのリンク、を防ぐ）。
+func TreeFile(root, rel string) (string, bool) {
+	return TreeRelPath(root, root, rel)
+}
+
+// inTreeText は p（絶対の道）が UNC やデバイスの道でなく、字面で root の中にあるか。
+// 開かない道（-I のディレクトリを文字として比べるだけ）にだけ使う。開く道は TreeRelPath で。
+func inTreeText(root, p string) bool {
+	return !isUNCOrDevicePath(p) && pathWithin(root, p)
+}

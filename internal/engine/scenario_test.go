@@ -53,6 +53,9 @@ import (
 //	// want callers2 NAME = T>A B       呼び出し元と、その下に付く行（表を通して呼ぶ所など）
 //	// want callers-kind NAME [DEPTH] = A:call B:ptr -:reg  呼び出し元（全段。関数の外は -）と行の種類
 //	//                                  （call / ptr / reg / table / through / define / teardown / grammar）
+//	// want callers-likely NAME = A:off B:-+configure C:-+gap  呼び出し元と、#if の見込み
+//	//                                  （無ければ -）。configure の雛形にある名前なら +configure、
+//	//                                  Kconfig が欠けたツリーで見つからない CONFIG_X なら +gap
 //	// want callers-cond NAME = A:X B   呼び出し元と、呼び出しの行を囲む #if（&& でつなぐ。
 //	//                                  どこでも設定されないフラグには末尾に *）
 //	// want enum NAME = A=0 B=?        enum のメンバーと値の集合（決まらない値は ?）
@@ -578,6 +581,28 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			for _, c := range n.Callers {
 				rows = append(rows, n.Func+">"+c.Func)
 			}
+		}
+		return setString(rows), nil
+	case "callers-likely":
+		r, err := e.Callers(ctx, arg(0), "", "", 1)
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, n := range r.Callers {
+			l := "-"
+			if n.Cond != nil {
+				if n.Cond.Likely != "" {
+					l = n.Cond.Likely
+				}
+				if len(n.Cond.Configured) > 0 {
+					l += "+configure"
+				}
+				if len(n.Cond.ConfigGap) > 0 {
+					l += "+gap"
+				}
+			}
+			rows = append(rows, n.Func+":"+l)
 		}
 		return setString(rows), nil
 	case "callers-cond":

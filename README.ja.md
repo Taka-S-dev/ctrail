@@ -98,7 +98,9 @@ ctrail impact hand_state
 | `mcp` | 同じ問いを MCP のツールとして stdio で出す |
 
 一覧の各行には、いつ実行されるか（`[when case X; if !err]`）、どの `#if` の中か（フラグが
-ツリーのどこにも定義されなければ、たぶん有効か無効かも。ビルドの設定があれば、その答え）、同じ名前の定義が複数あるときは
+ツリーのどこにも定義されなければ、たぶん有効か無効かも。`config.h.in` のような configure の雛形に
+名前があれば「set by configure」、Kconfig が読み込むファイルが欠けたツリーの `CONFIG_X` なら
+「the config may be missing」。ビルドの設定があれば、その答え）、同じ名前の定義が複数あるときは
 どれに届くかが付きます。`NAME@FILE` で、同じ名前の static 関数のうち 1 つを指せます。
 
 探せなかったとき（取り消し、時間切れ、正しくない正規表現、ripgrep の失敗）は、理由と

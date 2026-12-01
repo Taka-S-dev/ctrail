@@ -143,8 +143,13 @@ Rows in `callers`, `callees`, `refs`, `path` and `impact` carry markers:
 - `[#if CONFIG_X]` — the preprocessor conditions around it. `(likely compiled out: ...
   defined nowhere in the tree)` or `(likely compiled in: ...)` when the flag has no
   `#define`, no `-D` in a build file and no Kconfig entry; a generated header or the build
-  command can still set it, so say "likely". With a build profile the guess is replaced by
-  `built by the profile`, `compiled out by the profile` or `profile does not decide`.
+  command can still set it, so say "likely". `(set by configure, not decided here: X at
+  config.h.in:N)` means a configure template lists X: it is undecided, not off. On a partial
+  tree whose Kconfig files `source` missing files, a `CONFIG_X` found nowhere is shown as
+  `not defined in the tree (the config may be missing: ...)` with no guess. With a build
+  profile the guess is replaced by `built by the profile`, `compiled out by the profile` or
+  `profile does not decide`. A `--config` that is a template (`*.h.in`) leaves its `#undef`
+  lines unknown.
 - `-> FILE` — when a name has several definitions, which one the call reaches (static ones
   only from their own file). A trailing `?` is a guess by directory: the linker decides.
 - `[pointer table: struct ops .read]` — the function sits in that table; rows under it marked

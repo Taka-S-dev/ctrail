@@ -1,0 +1,4 @@
+mainmenu "test"
+
+source "fs/Kconfig"
+source "fs/ext9/Kconfig"

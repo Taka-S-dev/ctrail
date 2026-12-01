@@ -1,0 +1,9 @@
+/* configure が config.h を作る元の雛形 */
+
+/* Define to 1 to build with assertion checks. */
+#undef USE_CHECKS
+
+/* Block size in bytes. */
+#undef BLOCK_BYTES
+
+#cmakedefine HAVE_FAST_PATH

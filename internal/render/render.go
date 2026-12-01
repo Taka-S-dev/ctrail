@@ -44,6 +44,10 @@ func cond(c *engine.Cond) string {
 	}
 	if len(c.Unset) > 0 {
 		what := strings.Join(c.Unset, ", ") + " defined nowhere in the tree"
+		if len(c.ConfigGap) > 0 {
+			// Kconfig が欠けた一部だけのツリー: 定義する Kconfig が無いだけかもしれない
+			what = strings.Join(c.Unset, ", ") + " not defined in the tree (the config may be missing: " + gapText(c.ConfigGap) + ")"
+		}
 		switch c.Likely {
 		case "off":
 			what = "likely compiled out: " + what
@@ -52,7 +56,18 @@ func cond(c *engine.Cond) string {
 		}
 		s += " (" + what + ")"
 	}
+	if len(c.Configured) > 0 {
+		s += " (set by configure, not decided here: " + strings.Join(c.Configured, ", ") + ")"
+	}
 	return s
+}
+
+// gapText は欠けている Kconfig のファイルを短く言う（3 つまで）。
+func gapText(gap []string) string {
+	if len(gap) <= 3 {
+		return strings.Join(gap, ", ") + " absent"
+	}
+	return strings.Join(gap[:3], ", ") + " and " + strconv.Itoa(len(gap)-3) + " more Kconfig files absent"
 }
 
 // when は一覧の行に添える、実行のときの条件。

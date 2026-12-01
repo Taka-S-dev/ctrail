@@ -64,7 +64,7 @@ func TestEvalExprThreeValued(t *testing.T) {
 // .config の y / m / n と文字列・数。m は CONFIG_X_MODULE になる（autoconf.h と同じ）。
 func TestKconfigProfile(t *testing.T) {
 	p := NewProfile()
-	n := p.loadConfigText("CONFIG_A=y\nCONFIG_B=m\n# CONFIG_C is not set\nCONFIG_S=\"hello\"\nCONFIG_N=42\nCONFIG_H=0x10\n")
+	n, _ := p.loadConfigText("CONFIG_A=y\nCONFIG_B=m\n# CONFIG_C is not set\nCONFIG_S=\"hello\"\nCONFIG_N=42\nCONFIG_H=0x10\n", false)
 	if n != 6 {
 		t.Fatalf("names read = %d, want 6", n)
 	}
@@ -98,7 +98,7 @@ func TestKconfigProfile(t *testing.T) {
 // autoconf の作るヘッダー: #define と `/* #undef X */`。関数形のマクロは名前にしない。
 func TestHeaderProfile(t *testing.T) {
 	p := NewProfile()
-	p.loadConfigText("/* pg_config.h */\n#define HAVE_A 1\n/* #undef HAVE_B */\n#define PG_VERSION \"17\"\n#define SIZEOF_LONG 8 /* bytes */\n#define F(x) x\n#undef HAVE_C\n#define HAVE_D\n")
+	p.loadConfigText("/* pg_config.h */\n#define HAVE_A 1\n/* #undef HAVE_B */\n#define PG_VERSION \"17\"\n#define SIZEOF_LONG 8 /* bytes */\n#define F(x) x\n#undef HAVE_C\n#define HAVE_D\n", false)
 	tests := []struct {
 		expr string
 		want Tri
@@ -242,5 +242,30 @@ func TestEvalFileLongContinuation(t *testing.T) {
 	}
 	if got, _ := p.EvalLine(path, 205); got.State != TriTrue {
 		t.Errorf("after #endif: got %v, want true", got.State)
+	}
+}
+
+// configure の雛形（*.h.in）を設定として渡すと、#undef X は「定義されない」ではなく
+// 分からないままにする（configure が決める）。値の書かれた #define だけを使う。
+func TestConfigTemplateProfile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pg_config.h.in")
+	if err := os.WriteFile(path, []byte("/* Define to 1 for assertions. */\n#undef USE_ASSERT_CHECKING\n#cmakedefine HAVE_X\n#define PG_MAJOR 17\n#define VERSION @VERSION@\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := NewProfile()
+	if err := p.LoadConfigFile(path, "pg_config.h.in"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]int{"USE_ASSERT_CHECKING": 0, "HAVE_X": 0, "VERSION": 0, "PG_MAJOR": 1} {
+		if st, _, _ := p.Lookup(name); st != want {
+			t.Errorf("%s: state %d, want %d", name, st, want)
+		}
+	}
+	if !strings.Contains(strings.Join(p.Sources, " "), "configure template") {
+		t.Errorf("sources do not say it is a template: %v", p.Sources)
+	}
+	if !IsConfigTemplate("src/include/pg_config.h.in") || !IsConfigTemplate("config.h.cmake") || IsConfigTemplate("config.h") {
+		t.Error("IsConfigTemplate")
 	}
 }

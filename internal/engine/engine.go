@@ -47,6 +47,10 @@ type Engine struct {
 	profOnce   sync.Once
 	defProfile *search.Profile
 	profErr    error
+
+	// kconfigGap は Kconfig が読み込むと書いてあるのにツリーに無いファイル（cond.go）
+	kconfigOnce sync.Once
+	kconfigGap  []string
 }
 
 // derivedGen は索引から作った控え（linkages・owners・funcMacros）を今の索引の世代に

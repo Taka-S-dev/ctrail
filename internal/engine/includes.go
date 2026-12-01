@@ -452,7 +452,9 @@ func (e *Engine) Macros(ctx context.Context, names []string) ([]MacroValue, erro
 			switch {
 			case mv.Def == nil:
 				mv.Hint = "no #define found"
-				if !e.knownName(ctx, n) {
+				if at := e.templateLine(ctx, n); at != "" {
+					mv.Hint = "no #define in the tree; set by configure (" + at + "): pass --define " + n + "=VALUE or --config with the generated header"
+				} else if !e.knownName(ctx, n) {
 					mv.Hint = e.unknownNameHint(n, "macro", e.macroNames())
 				}
 			default:

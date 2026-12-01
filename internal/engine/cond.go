@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Taka-S-dev/ctrail/internal/model"
@@ -16,6 +18,10 @@ import (
 // 条件は評価しない（ビルドの設定を知らない）。ただし、ツリーのどこでも定義されない
 // フラグ（#define も、ビルドのファイルの -D も、Kconfig の config も無い）は、
 // 「どこでも設定されない」と添える。たぶん切れている、の手がかりになる。
+// configure の雛形（config.h.in の #undef X、#cmakedefine X）に名前があるフラグは、
+// configure が決める「分からない」名前で、どこでも設定されないのではない。
+// Kconfig が読み込むはずのファイルがツリーに無い（一部だけのツリー）ときは、CONFIG_X が
+// 見つからなくても「たぶん切れている」とは言わない（定義する Kconfig が無いだけかもしれない）。
 
 // condAt は file の line 行を囲む #if の条件を、外側から短い形で返す。インクルード
 // ガード（`#ifndef X_H` の次の行が `#define X_H`）は外す。
@@ -114,25 +120,46 @@ var reBuildWord = regexp.MustCompile(`(?:-D)?([A-Za-z_]\w*)`)
 // buildFileGlobs はビルドの設定が書かれるファイル。-D や option() や config を探す。
 var buildFileGlobs = "Makefile*,makefile*,GNUmakefile,*.mk,*.mak,CMakeLists.txt,*.cmake,Kconfig*,configure.ac,configure.in,*.am,*.pro,*.pri,*.vcxproj,*.props,*.gn,*.gni,*.bazel,BUILD,meson.build,*.inf,*.conf"
 
+// configTemplateGlobs は configure の雛形（configure や cmake や meson が config.h を作る元）。
+var configTemplateGlobs = "*.h.in,*.hh.in,*.hpp.in,*.h.cmake,*.h.cmake.in,*.h.meson,config.h.in*"
+
+// reTemplateLine は雛形の中で名前を「configure が決める」と書く行（#undef X、/* #undef X */、
+// #cmakedefine X、#cmakedefine01 X、#mesondefine X、#define X @X@）。
+var reTemplateLine = regexp.MustCompile(`^\s*(?:/\*\s*)?#\s*(?:undef|cmakedefine01|cmakedefine|mesondefine|define)\s+([A-Za-z_]\w*)`)
+
 const unsetFlagLimit = 60
+
+// flagScan はフラグの名前がツリーのどこで設定されるかを調べた答え。
+type flagScan struct {
+	// unset はどこにも設定する所が見つからない名前
+	unset map[string]bool
+	// configured は configure の雛形に出てくる名前と、その場所（file:line）。configure が
+	// 決めるので、分からない（どこでも設定されないのではない）
+	configured map[string]string
+	// gap は Kconfig が読み込むはずなのにツリーに無いファイル。空でなければ、見つからない
+	// CONFIG_X は「定義する Kconfig が無いだけ」かもしれない
+	gap []string
+}
 
 // unsetFlags は flags のうち、ツリーのどこにも設定する所が見つからないものを返す。
 // 探すのは、#define（ctags のマクロ表）と、ビルドのファイルの中の名前
 // （-DX、option(X ...)、config X、AC_DEFINE(X ...) など、名前が出ていればよい）。
 // Linux の CONFIG_X は Kconfig では config X と書くので、CONFIG_ を外した名前も探す。
-func (e *Engine) unsetFlags(ctx context.Context, flags []string) map[string]bool {
+// configure の雛形に出てくる名前は configured に入れ、unset には入れない。
+func (e *Engine) unsetFlags(ctx context.Context, flags []string) flagScan {
 	uniq := map[string]bool{}
 	for _, f := range flags {
 		uniq[f] = true
 	}
 	if len(uniq) == 0 || len(uniq) > unsetFlagLimit {
-		return nil
+		return flagScan{}
 	}
 	defined := map[string]bool{}
 	macros := search.CtagsMacroWait(e.Root, macroWaitBudget)
 	if !macros.Ready {
-		return nil // 表が読めないなら「どこにも無い」とは言えない
+		return flagScan{} // 表が読めないなら「どこにも無い」とは言えない
 	}
+	configured := map[string]string{}
 	names := macros.Symbols.Macros
 	var rest []string
 	for f := range uniq {
@@ -153,12 +180,21 @@ func (e *Engine) unsetFlags(ctx context.Context, flags []string) map[string]bool
 		ms, err := search.Search(ctx, search.Options{
 			// -DX は D と X の間に語の切れ目が無いので、-D の後ろも探す
 			Pattern: `(?:-D|\b)(` + strings.Join(alts, "|") + `)\b`, Dir: e.Root, Regex: true, CaseSensitive: true,
-			FileGlob: buildFileGlobs, ContextLines: -1, MaxPerFile: 2000,
+			FileGlob: buildFileGlobs + "," + configTemplateGlobs, ContextLines: -1, MaxPerFile: 2000,
 		})
 		if err != nil {
-			return nil
+			return flagScan{}
 		}
 		for _, m := range ms {
+			if isConfigTemplate(m.File) {
+				// 雛形では、名前を configure が決めると書いた行だけを数える（説明の文は数えない）
+				if g := reTemplateLine.FindStringSubmatch(m.Text); g != nil && uniq[g[1]] {
+					if _, ok := configured[g[1]]; !ok {
+						configured[g[1]] = e.Rel(m.File) + ":" + strconv.Itoa(m.Line)
+					}
+				}
+				continue
+			}
 			kconfig := strings.Contains(filepath.Base(m.File), "Kconfig")
 			for _, g := range reBuildWord.FindAllStringSubmatch(m.Text, -1) {
 				w := g[1]
@@ -171,13 +207,99 @@ func (e *Engine) unsetFlags(ctx context.Context, flags []string) map[string]bool
 			}
 		}
 	}
-	out := map[string]bool{}
+	out := flagScan{unset: map[string]bool{}, configured: map[string]string{}}
 	for f := range uniq {
-		if !defined[f] {
-			out[f] = true
+		switch {
+		case defined[f]:
+		case configured[f] != "":
+			out.configured[f] = configured[f]
+		default:
+			out.unset[f] = true
+		}
+	}
+	for f := range out.unset {
+		if strings.HasPrefix(f, "CONFIG_") {
+			out.gap = e.kconfigGaps()
+			break
 		}
 	}
 	return out
+}
+
+// templateLine は name を configure が決めると書いた雛形の行（file:line）を返す（無ければ空）。
+func (e *Engine) templateLine(ctx context.Context, name string) string {
+	if !reIdentifier.MatchString(name) {
+		return ""
+	}
+	ms, err := search.Search(ctx, search.Options{
+		Pattern: `^\s*(?:/\*\s*)?#\s*(?:undef|cmakedefine01|cmakedefine|mesondefine|define)\s+` + name + `\b`,
+		Dir:     e.Root, Regex: true, CaseSensitive: true, FileGlob: configTemplateGlobs, ContextLines: -1, MaxPerFile: 1,
+	})
+	if err != nil {
+		return ""
+	}
+	for _, m := range ms {
+		if isConfigTemplate(m.File) {
+			return e.Rel(m.File) + ":" + strconv.Itoa(m.Line)
+		}
+	}
+	return ""
+}
+
+// isConfigTemplate は path が configure の雛形（config.h.in など）か。
+func isConfigTemplate(path string) bool {
+	return search.IsConfigTemplate(path)
+}
+
+// reKconfigSource は Kconfig の別のファイルを読み込む行（source / rsource / osource / orsource）。
+var reKconfigSource = regexp.MustCompile(`^\s*(source|rsource|osource|orsource)\s+"([^"]+)"`)
+
+// kconfigGaps は、Kconfig が読み込むと書いてあるのにツリーに無いファイルを返す。Kconfig の
+// ファイルはあるのに一番上の Kconfig が無いときも、欠けているとみなす。欠けていれば、
+// 見つからない CONFIG_X は定義する Kconfig が無いだけかもしれない。osource（無くてよい）と、
+// 変数（$(SRCARCH)）を含む道は数えない。
+func (e *Engine) kconfigGaps() []string {
+	e.kconfigOnce.Do(func() {
+		ms, err := search.Search(context.Background(), search.Options{
+			Pattern: `^\s*r?source\s+"`, Dir: e.Root, Regex: true, CaseSensitive: true,
+			FileGlob: "Kconfig*", ContextLines: -1, MaxPerFile: 2000,
+		})
+		if err != nil {
+			return
+		}
+		var gap []string
+		seen := map[string]bool{}
+		for _, m := range ms {
+			g := reKconfigSource.FindStringSubmatch(m.Text)
+			if g == nil || strings.HasPrefix(g[1], "o") || strings.Contains(g[2], "$") {
+				continue
+			}
+			// 道はツリーの中の文字なので、root の中に収まる相対の道だけを調べる
+			base := e.Root
+			if g[1] == "rsource" {
+				base = filepath.Dir(e.Abs(m.File))
+			}
+			p, ok := search.TreeRelPath(e.Root, base, g[2])
+			if !ok {
+				continue
+			}
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			if _, err := os.Stat(p); err != nil {
+				gap = append(gap, e.Rel(p))
+			}
+		}
+		if len(ms) > 0 {
+			if _, err := os.Stat(filepath.Join(e.Root, "Kconfig")); err != nil {
+				gap = append(gap, "Kconfig")
+			}
+		}
+		sort.Strings(gap)
+		e.kconfigGap = gap
+	})
+	return e.kconfigGap
 }
 
 // Cond は一覧の行に付ける #if の条件。
@@ -186,6 +308,13 @@ type Cond struct {
 	// Unset はその中で、ツリーのどこでも定義されないフラグ。生成されるヘッダーや
 	// ビルドのコマンドで渡されることはあるので、断定ではない
 	Unset []string `json:"unset,omitempty"`
+	// Configured は configure の雛形（config.h.in の #undef X など）に出てくるフラグと
+	// その場所（NAME at file:line）。configure が決めるので分からない
+	Configured []string `json:"configured,omitempty"`
+	// ConfigGap は、Kconfig が読み込むはずなのにツリーに無いファイル（CONFIG_X が Unset に
+	// あるときだけ）。そのフラグを定義する Kconfig が欠けているだけかもしれないので、
+	// CONFIG_X を偽とはみなさない（Likely を決めない）
+	ConfigGap []string `json:"config_gap,omitempty"`
 	// Likely は、どの条件も単純な形（X、!X、defined(X)、!defined(X)）で、決め手が
 	// 定義されないフラグだけのときの見込み。"off" はたぶんこの行はコンパイルされない、
 	// "on" はたぶんされる。決められなければ空。ビルドの設定があるときは付けない
@@ -251,23 +380,54 @@ func (e *Engine) condNotes(ctx context.Context, locs []Loc) []*Cond {
 			out[i].Built, out[i].By = builtNote(p, le)
 		}
 	}
-	unset := e.unsetFlags(ctx, flags)
-	if len(unset) > 0 {
+	fs := e.unsetFlags(ctx, flags)
+	if len(fs.unset) > 0 || len(fs.configured) > 0 {
 		for _, c := range out {
-			if c == nil {
-				continue
-			}
-			for _, f := range condFlags(c.If) {
-				if unset[f] {
-					c.Unset = append(c.Unset, f)
-				}
-			}
-			if p == nil {
-				c.Likely = likely(c.If, unset)
+			if c != nil {
+				fs.note(c, p == nil)
 			}
 		}
 	}
 	return out
+}
+
+// note は c の条件のフラグに、どこでも設定されない・configure が決める、を添える。
+// guess なら（ビルドの設定が無いとき）見込み（Likely）も付ける。
+func (fs flagScan) note(c *Cond, guess bool) {
+	gap := false
+	seen := map[string]bool{}
+	for _, f := range condFlags(c.If) {
+		if seen[f] {
+			continue
+		}
+		seen[f] = true
+		if fs.unset[f] {
+			c.Unset = append(c.Unset, f)
+			if strings.HasPrefix(f, "CONFIG_") && len(fs.gap) > 0 {
+				gap = true
+			}
+		}
+		if at := fs.configured[f]; at != "" {
+			c.Configured = append(c.Configured, f+" at "+at)
+		}
+	}
+	if gap {
+		c.ConfigGap = fs.gap
+	}
+	if !guess {
+		return
+	}
+	unset := fs.unset
+	if gap {
+		// Kconfig が欠けているツリーでは、見つからない CONFIG_X を偽とみなさない
+		unset = map[string]bool{}
+		for f := range fs.unset {
+			if !strings.HasPrefix(f, "CONFIG_") {
+				unset[f] = true
+			}
+		}
+	}
+	c.Likely = likely(c.If, unset)
 }
 
 // noteCallers は呼び出し元の木の各行（呼び出しの行）に条件を付ける。

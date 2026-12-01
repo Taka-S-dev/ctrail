@@ -98,7 +98,9 @@ ctrail impact hand_state
 
 Rows in the lists say when a call runs (`[when case X; if !err]`), which `#if` it sits under
 (and whether that is likely compiled in or out, when the flag is defined nowhere in the tree;
-with a build profile, what the profile decides instead),
+"set by configure" when a configure template such as `config.h.in` lists it, and "the config
+may be missing" for a `CONFIG_X` on a tree whose Kconfig files `source` files that are not
+there; with a build profile, what the profile decides instead),
 and, for a name defined in several files, which definition a call reaches. `NAME@FILE` picks
 one of several same-named static functions.
 

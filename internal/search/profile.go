@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -190,7 +191,25 @@ var (
 	reHeaderUndef  = regexp.MustCompile(`^/\*\s*#\s*undef\s+([A-Za-z_]\w*)\s*\*/\s*$`)
 )
 
+// configTemplatePatterns は configure の雛形のファイル名（configure、cmake、meson が
+// config.h を作る元）。
+var configTemplatePatterns = []string{"*.h.in", "*.hh.in", "*.hpp.in", "*.h.cmake", "*.h.cmake.in", "*.h.meson", "config.h.in*"}
+
+// IsConfigTemplate は path が configure の雛形（config.h.in、pg_config.h.in、config.h.cmake）か。
+// 雛形の #undef X は「configure が決める」印で、「定義されない」ではない。
+func IsConfigTemplate(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	for _, g := range configTemplatePatterns {
+		if ok, _ := filepath.Match(g, base); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadConfigFile は .config か #define のヘッダーを読んで設定に足す。
+// configure の雛形（*.h.in など）を渡されたら、#undef X と #cmakedefine X は分からない
+// ままにし（configure が決める）、値の書かれた #define だけを使って、その旨を Sources に添える。
 // どちらの形かは行の書き方で決める（1 つのファイルに両方あってもよい）。
 // name は答えに出す名前（空なら path）。
 func (p *Profile) LoadConfigFile(path, name string) error {
@@ -201,9 +220,14 @@ func (p *Profile) LoadConfigFile(path, name string) error {
 	if err != nil {
 		return err
 	}
+	tmpl := IsConfigTemplate(path)
 	p.loading = name
-	n := p.loadConfigText(string(toUTF8(b)))
+	n, skipped := p.loadConfigText(string(toUTF8(b)), tmpl)
 	p.loading = ""
+	if tmpl {
+		p.Sources = append(p.Sources, fmt.Sprintf("%s (%d names; a configure template: its %d #undef/#cmakedefine lines were left unknown)", name, n, skipped))
+		return nil
+	}
 	if n == 0 {
 		return fmt.Errorf("%s: no CONFIG_X=..., # CONFIG_X is not set, #define or #undef lines", name)
 	}
@@ -211,9 +235,10 @@ func (p *Profile) LoadConfigFile(path, name string) error {
 	return nil
 }
 
-// loadConfigText は設定の文章を読み、読めた名前の数を返す。
-func (p *Profile) loadConfigText(text string) int {
-	n := 0
+// loadConfigText は設定の文章を読み、読めた名前の数を返す。template なら（configure の
+// 雛形）#undef X と #cmakedefine X は読まずに数だけ返し、@X@ を値に持つ #define も読まない。
+func (p *Profile) loadConfigText(text string, template bool) (int, int) {
+	n, skipped := 0, 0
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
 		t := strings.TrimSpace(lines[i])
@@ -232,6 +257,10 @@ func (p *Profile) loadConfigText(text string) int {
 			continue
 		}
 		if m := reHeaderUndef.FindStringSubmatch(t); m != nil {
+			if template {
+				skipped++
+				continue
+			}
 			p.Undef(m[1])
 			n++
 			continue
@@ -251,16 +280,26 @@ func (p *Profile) loadConfigText(text string) int {
 			if name == "" || strings.HasPrefix(rest[len(name):], "(") {
 				continue // 関数形のマクロは #if の名前としては使わない
 			}
+			if template && strings.Contains(val, "@") {
+				skipped++ // #define X @X@ は configure が値を入れる
+				continue
+			}
 			p.defineRaw(name, val)
 			n++
 		case "undef":
 			if name, _ := directiveWord(rest); name != "" {
+				if template {
+					skipped++
+					continue
+				}
 				p.Undef(name)
 				n++
 			}
+		case "cmakedefine", "cmakedefine01", "mesondefine":
+			skipped++
 		}
 	}
-	return n
+	return n, skipped
 }
 
 // kconfigValue は .config の 1 行を、autoconf.h が作るのと同じ定義にする。
