@@ -66,7 +66,7 @@ ctrail impact hand_state
 | `context NAME\|FILE:LINE` | 1 つの関数を 1 回で: シグネチャ、コメント、本体（長いものは要所だけ）、呼び出し先、関数ポインタの行き先、呼び出し元、型。途中で切った部分や引けなかった部分は、空ではなく partial・failed と示す（JSON の `sections`） |
 | `def NAME...` | 名前の定義の場所（gtags → ctags → rg）。関数の定義が先。`--at FILE:LINE` でその行での意味、`--info` でシグネチャとコメント |
 | `sym PATTERN` | 名前が正規表現に合うシンボル（`^` と `$` で端を固定できる） |
-| `search PATTERN` | テキスト検索（SJIS / EUC-JP も読む）。ヒットごとに囲む関数と `#if` を付ける |
+| `search PATTERN` | テキスト検索（SJIS / EUC-JP も読む）。ヒットごとに囲む関数と `#if` を付ける。`--group func\|file\|dir` は全部のヒットを関数・ファイル・ディレクトリごとに数え、`--files` はファイルと数だけを並べる |
 | `refs NAME` | 呼び出しに限らない全部の使用。メンバーとしての使用か変数としての使用かの印付き。`--assign` で書き込みだけ、`--read` で読みだけ、`--group value,func` で数える、`--type T` で 1 つの struct のメンバーだけ、`--receiver EXPR` で 1 つの受け手を通す使用だけ（`MyProc->x`）、`--global` で変数だけ |
 | `callers NAME` | 誰が呼んでいるか。上へ辿る（`--depth`）。関数ポインタの表とラッパーマクロも通す。`--arg N` で各呼び出しが渡す引数、`--held` で各呼び出しの所で持っているロック。関数ポインタの変数（フック）なら、それを通して呼んでいる所 |
 | `callees NAME\|FILE:LINE[-END]` | 何を呼んでいるか（行の範囲も可）。それぞれの定義と、その確かさ。関数ポインタを通す呼び出しには、届きうる関数を付ける |

@@ -140,6 +140,8 @@ func cmdSearch(ctx context.Context, c *call) error {
 	c.fs.IntVar(&o.Context, "context", 0, "lines of context around each hit (0-8)")
 	c.fs.IntVar(&o.Limit, "limit", 100, "most hits (0 = all)")
 	c.fs.IntVar(&o.Offset, "offset", 0, "skip this many hits (paging)")
+	group := c.fs.String("group", "", "count the hits per func, file or dir instead of listing them (all hits are counted; --limit caps the groups shown)")
+	files := c.fs.Bool("files", false, "list only the files with their hit counts (--group file without the first hit)")
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -150,6 +152,17 @@ func cmdSearch(ctx context.Context, c *call) error {
 	e, err := c.engine()
 	if err != nil {
 		return err
+	}
+	if *group != "" || *files {
+		by := *group
+		if *files {
+			by = "file"
+		}
+		r, err := e.SearchGroups(ctx, o, by, o.Limit, !*files)
+		if err != nil {
+			return err
+		}
+		return c.emit(r, func() string { return render.SearchGroups(r) })
 	}
 	r, err := e.Search(ctx, o)
 	if err != nil {

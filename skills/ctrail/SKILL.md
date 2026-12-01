@@ -83,6 +83,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | Which hooks (function-pointer variables) exist here, and who sets them? | `hooks DIR` |
 | What is in this file? | `symbols FILE` (functions, then structs, typedefs, macros, globals, prototypes) |
 | Where does this text appear? | `search TEXT` — hits carry `[func@line]`; quote `"->next"` (text starting with `->` is an argument; put `--` before other text starting with `-`) |
+| The text has thousands of hits: where do they cluster? | `search TEXT --group dir` (or `func`, `file`); `--files` for the file names with counts |
 | Is this line compiled in? | `ifdef FILE:LINE --config FILE` (each `#if` on, off or undecided, with the names that decide it); without a profile it only reports the guard |
 | A state machine | `states VAR` (`--type T` when the member name is shared, like `state`; a state set through a setter macro such as `SET_STATE(s, X)` is not seen, so check `refs VAR --assign` too) |
 | Where to start reading / what depends on what | `structure`, `structure DIR` (see below) |

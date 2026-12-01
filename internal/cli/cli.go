@@ -144,7 +144,7 @@ func init() {
 		{"context", "NAME|FILE:LINE", "one function in one answer: signature, comment, body (long ones trimmed), calls, pointer targets, callers, types", cmdContext},
 		{"def", "NAME... [--file F] [--dir D] [--at FILE:LINE] [--info]", "where NAME is defined (gtags -> ctags -> rg), with its signature and comment on --info", cmdDef},
 		{"sym", "PATTERN [--kind K] [--case] [--limit N] [--path P]", "find symbols whose NAME matches a regex", cmdSym},
-		{"search", "PATTERN [--regex] [--word] [--case] [--glob G] [--dir D] [--context N] [--limit N] [--offset N] [--enc E]", "text search, with the enclosing function of each hit", cmdSearch},
+		{"search", "PATTERN [--regex] [--word] [--case] [--glob G] [--dir D] [--context N] [--limit N] [--offset N] [--enc E] [--group func|file|dir] [--files]", "text search, with the enclosing function of each hit (--group: counts per function, file or directory)", cmdSearch},
 		{"refs", "NAME [--assign|--read] [--filter F] [--group value|func|file[,..]] [--dir D] [--limit N]", "every use of NAME, not only calls", cmdRefs},
 		{"callers", "NAME [--depth N] [--dir D] [--glob G] [--arg N] [--held] [--format dot|mermaid]", "who calls NAME, walking up (and what each passes as argument N, or which locks it holds)", cmdCallers},
 		{"callees", "NAME|FILE:LINE|FILE:START-END [--depth N] [--all] [--preview N] [--format dot|mermaid]", "what a function (or a range of lines) calls, with each definition and how sure it is", cmdCallees},

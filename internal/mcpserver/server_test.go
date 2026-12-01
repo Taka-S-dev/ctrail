@@ -184,6 +184,8 @@ func TestTools(t *testing.T) {
 		{"def", map[string]any{"words": []string{"helper", "STACK_OF", "items"}}, []string{"a.c:3", "ops.h:4", "a.c:17"}},
 		{"sym", map[string]any{"pattern": "^a_"}, []string{"a_read", "a_ops"}},
 		{"search", map[string]any{"pattern": "o->read"}, []string{"a.c:29"}},
+		{"search", map[string]any{"pattern": "helper", "group": "func"}, []string{"function(s)", "a_read"}},
+		{"search", map[string]any{"pattern": "helper", "files": true}, []string{"a.c"}},
 		{"refs", map[string]any{"word": "state", "assign": true}, []string{"a.c:26"}},
 		{"callers", map[string]any{"word": "helper"}, []string{"a_read"}},
 		{"callers", map[string]any{"word": "run", "arg": 2}, []string{"1"}},

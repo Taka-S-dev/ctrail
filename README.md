@@ -65,7 +65,7 @@ ctrail impact hand_state
 | `context NAME\|FILE:LINE` | one function in one answer: signature, comment, body (long ones trimmed), calls, where its pointer calls go, callers, types; a part that was cut or could not be read is marked partial or failed, not shown as empty (JSON `sections`) |
 | `def NAME...` | where each name is defined (gtags → ctags → rg), functions first; `--at FILE:LINE` for what the name means there, `--info` for signature and comment |
 | `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
-| `search PATTERN` | text search (SJIS / EUC-JP decoded), each hit with its enclosing function and `#if` blocks |
+| `search PATTERN` | text search (SJIS / EUC-JP decoded), each hit with its enclosing function and `#if` blocks; `--group func\|file\|dir` counts every hit per function, file or directory instead, `--files` lists only the files with counts |
 | `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes, `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
 | `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes, `--held` the locks held at each call. For a function-pointer variable (a hook), the calls made through it |
 | `callees NAME\|FILE:LINE[-END]` | what it calls (or a range of lines calls), each with its definition and how sure that is; calls through function pointers come with the functions they can reach |

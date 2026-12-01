@@ -243,6 +243,8 @@ type searchIn struct {
 	Limit    int    `json:"limit,omitempty" jsonschema:"most hits (default 100)"`
 	Offset   int    `json:"offset,omitempty" jsonschema:"skip this many hits (paging)"`
 	Encoding string `json:"encoding,omitempty" jsonschema:"force sjis, euc-jp, utf-16le or utf-16be (default auto)"`
+	Group    string `json:"group,omitempty" jsonschema:"func, file or dir: count the hits per enclosing function, file or directory instead of listing them; every hit is counted and limit caps the groups shown"`
+	Files    bool   `json:"files,omitempty" jsonschema:"list only the files with their hit counts"`
 	JSONOpt
 }
 
@@ -552,16 +554,28 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return out(in.JSONOpt, r, func() string { return render.SymbolSearch(r) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "search", Description: "Text search with ripgrep, decoding SJIS/EUC-JP. Each C hit names its enclosing function ([func@line]) and the #if blocks around it: group hits by function and read each function once with body. Do not grep for assignments; refs with assign=true decides writes properly."},
+	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "search", Description: "Text search with ripgrep, decoding SJIS/EUC-JP. Each C hit names its enclosing function ([func@line]) and the #if blocks around it: group hits by function and read each function once with body. For a wide pattern, group=func|file|dir counts every hit per function, file or directory, and files=true lists only the files with counts. Do not grep for assignments; refs with assign=true decides writes properly."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in searchIn) (*mcp.CallToolResult, any, error) {
 			limit := in.Limit
 			if limit == 0 {
 				limit = 100
 			}
-			r, err := e.Search(ctx, engine.SearchOptions{
+			o := engine.SearchOptions{
 				Pattern: in.Pattern, Dir: in.Dir, Glob: in.Glob, Case: in.Case, Word: in.Word,
 				Regex: in.Regex, Encoding: in.Encoding, Context: in.Context, Limit: limit, Offset: in.Offset,
-			})
+			}
+			if in.Group != "" || in.Files {
+				by := in.Group
+				if in.Files {
+					by = "file"
+				}
+				r, err := e.SearchGroups(ctx, o, by, limit, !in.Files)
+				if err != nil {
+					return nil, nil, err
+				}
+				return out(in.JSONOpt, r, func() string { return render.SearchGroups(r) })
+			}
+			r, err := e.Search(ctx, o)
 			if err != nil {
 				return nil, nil, err
 			}
