@@ -1210,6 +1210,10 @@ func Structure(r engine.StructureResult) string {
 	if r.SameName > 0 {
 		omitted = fmt.Sprintf("; left out %d same-name symbol(s) hiding %d reference(s)", r.SameName, r.SameNameRefs)
 	}
+	if r.LocalNames > 0 {
+		omitted += fmt.Sprintf("; left out %d name(s) used only as local variables elsewhere (%s) hiding %d reference(s)",
+			r.LocalNames, strings.Join(r.LocalSample, ", "), r.LocalRefs)
+	}
 	if r.Edge != nil {
 		structureEdge(&b, r, omitted, stale)
 		return b.String()

@@ -130,7 +130,8 @@ Use it for:
 
 Do not use it to trace one function: use `callers`, `path` or `body`. It is name-based from
 the gtags index: dependencies through function pointers are not seen, and same-name symbols
-are left out (the answer says how many). MCP: the `structure` tool takes `focus`, `depth`,
+are left out (the answer says how many), as are short names such as `addr` or `flags` that the
+using files only have as local variables (named in the answer). MCP: the `structure` tool takes `focus`, `depth`,
 `files`, `from`, `to`, `top` and `build`.
 
 ## Reading the rows

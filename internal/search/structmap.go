@@ -66,6 +66,12 @@ type StructOmitted struct {
 	// HeaderRefs はヘッダに現れた名前。プロトタイプ宣言が大半で、実装を
 	// 使っている側ではないので数えていない
 	HeaderRefs int `json:"header_refs"`
+	// LocalNames は、ローカル変数と名前が一致しただけとみなして外した名前の数
+	// （addr、flags のような短い名前の関数やタグで、使う側の見本に呼び出しやタグの
+	// 書き方が 1 つも無いもの）。LocalRefs はそれで外した参照、LocalSample は名前の見本
+	LocalNames  int      `json:"local_names,omitempty"`
+	LocalRefs   int      `json:"local_refs,omitempty"`
+	LocalSample []string `json:"local_sample,omitempty"`
 }
 
 // StructOverview は全域を第 depth 階層で畳んだ地図。
@@ -115,7 +121,11 @@ type structTables struct {
 	sameNameRefs int
 	staticRefs   int
 	headerRefs   int
-	edges        map[structPair]*structFileEdge
+	// localRefs / localNames は、ローカル変数と名前が一致しただけとして外した参照と名前
+	// （structcommon.go）。保存した表には入れず、読んだ後に毎回求める
+	localRefs  int
+	localNames []string
+	edges      map[structPair]*structFileEdge
 }
 
 type structPair struct{ src, def string }
@@ -161,6 +171,7 @@ func (t *structTables) omitted() StructOmitted {
 	return StructOmitted{
 		SameName: t.sameName, SameNameRefs: t.sameNameRefs,
 		StaticRefs: t.staticRefs, HeaderRefs: t.headerRefs,
+		LocalNames: len(t.localNames), LocalRefs: t.localRefs, LocalSample: t.localNames[:min(len(t.localNames), 8)],
 	}
 }
 
@@ -708,6 +719,7 @@ func refMapTables(ctx context.Context, root string, build bool) (*structTables, 
 		saveRefMapCache(root, fi.ModTime(), fi.Size(), fp, t)
 		refMapNote("done: %d files, %d file-to-file links", len(t.implFiles), len(t.edges))
 	}
+	t.dropLocalNames(root)
 	structCache.root, structCache.mtime, structCache.exclSeq, structCache.tables = root, fi.ModTime(), fp, t
 	return t, nil
 }

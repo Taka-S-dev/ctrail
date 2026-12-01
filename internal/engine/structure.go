@@ -27,10 +27,14 @@ type StructureResult struct {
 	Files     int          `json:"files,omitempty"`
 	FilesOpen int          `json:"files_open,omitempty"`
 	// 同名の実装が複数あって、どれを指すか決められず外したシンボル
-	SameName     int    `json:"same_name,omitempty"`
-	SameNameRefs int    `json:"same_name_refs,omitempty"`
-	IndexMB      int64  `json:"index_mb,omitempty"`
-	Hint         string `json:"hint,omitempty"`
+	SameName     int `json:"same_name,omitempty"`
+	SameNameRefs int `json:"same_name_refs,omitempty"`
+	// LocalNames は、ローカル変数と名前が一致しただけとして外した名前（数と見本）と参照の数
+	LocalNames  int      `json:"local_names,omitempty"`
+	LocalRefs   int      `json:"local_refs,omitempty"`
+	LocalSample []string `json:"local_sample,omitempty"`
+	IndexMB     int64    `json:"index_mb,omitempty"`
+	Hint        string   `json:"hint,omitempty"`
 	// 全体図を一律に畳んだ深さ（0 は自動で、出さない）
 	Depth int `json:"depth,omitempty"`
 	// focus の中をファイル単位で並べたか
@@ -137,6 +141,7 @@ func (e *Engine) StructureWith(ctx context.Context, o StructureOptions) (Structu
 			}
 			res.Edge = edgeResult(from, to, m.Symbols, top)
 			res.SameName, res.SameNameRefs = m.Omitted.SameName, m.Omitted.SameNameRefs
+			res.LocalNames, res.LocalRefs, res.LocalSample = m.Omitted.LocalNames, m.Omitted.LocalRefs, m.Omitted.LocalSample
 			if res.Edge.Total == 0 {
 				res.Hint = "no symbol crosses this edge; copy from and to from a structure answer asked the same way (same focus, files and depth)"
 			} else {
@@ -161,6 +166,7 @@ func (e *Engine) StructureWith(ctx context.Context, o StructureOptions) (Structu
 			res.Counts = &FocusCounts{Incoming: len(f.Incoming), Internal: len(f.Internal), Outgoing: len(f.Outgoing)}
 			res.Files, res.FilesOpen = f.Files, f.FilesOpen
 			res.SameName, res.SameNameRefs = f.Omitted.SameName, f.Omitted.SameNameRefs
+			res.LocalNames, res.LocalRefs, res.LocalSample = f.Omitted.LocalNames, f.Omitted.LocalRefs, f.Omitted.LocalSample
 		}
 	default:
 		if top <= 0 {
@@ -172,6 +178,7 @@ func (e *Engine) StructureWith(ctx context.Context, o StructureOptions) (Structu
 			res.Edges = search.BriefEdges(ov.Edges, top)
 			res.Total = len(ov.Edges)
 			res.SameName, res.SameNameRefs = ov.Omitted.SameName, ov.Omitted.SameNameRefs
+			res.LocalNames, res.LocalRefs, res.LocalSample = ov.Omitted.LocalNames, ov.Omitted.LocalRefs, ov.Omitted.LocalSample
 		}
 	}
 	if errors.Is(err, search.ErrRefMapNotBuilt) {
