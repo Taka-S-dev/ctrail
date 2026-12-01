@@ -23,8 +23,13 @@ func stateFile(root, name string) string { return filepath.Join(StateDir(root), 
 
 // EnsureStateDir は作業フォルダを作り、git に無視させる .gitignore を置く。
 // 書き込む直前にだけ呼ぶ。読むだけの問い合わせでツリーに何かを作らないため。
+// 作業フォルダがリンク（やジャンクション）なら、エラーを返して何も書かせない。ツリーに
+// 仕込まれたリンクを辿って、ツリーの外のファイルを作ったり書き換えたりしないため。
 func EnsureStateDir(root string) error {
 	dir := StateDir(root)
+	if fi, err := os.Lstat(dir); err == nil && (fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !fi.IsDir()) {
+		return fmt.Errorf("%s is a link or not a folder; ctrail writes nothing there", dir)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
