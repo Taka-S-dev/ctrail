@@ -60,5 +60,5 @@ int entry(int key, int *p, void *s)
 // want raises entry 2 = BUG:entry>kernel_side WARN:entry>kernel_side logs_an_error:entry>kernel_side openssl_error:entry>tls_side SSL_fatal:entry>tls_side ERROR:entry>lookup level_from_variable:entry>lookup>check_level
 // want raises entry 3 = BUG:entry>kernel_side WARN:entry>kernel_side logs_an_error:entry>kernel_side openssl_error:entry>tls_side SSL_fatal:entry>tls_side ERROR:entry>lookup level_from_variable:entry>lookup>check_level abort:entry>lookup>check_level>deep_check
 // want raises-when lookup = elog:if_key_<_0 ereport:- abort:if_v_>_100
-// want raises-when tls_side = ERR_raise:if_len_==_0 SSLfatal:if_len_>_10 SSLerr:-
+// want raises-when tls_side = ERR_raise:if_len_==_0 SSLfatal:!(len_==_0);if_len_>_10 SSLerr:!(len_==_0)
 // want raises-level lookup ERROR = ERROR:lookup

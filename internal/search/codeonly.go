@@ -2,6 +2,7 @@ package search
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 )
 
@@ -20,7 +21,12 @@ import (
 // 実装メモ: 行ごとに文字列を作ると1行につき1回確保することになり、
 // 8千行のファイルで8千回を超える。全行をひとつのバッファに詰めてから
 // 一度だけ文字列にし、各行はその部分文字列として切り出す。
-func codeOnlyLines(lines []string) []string {
+func codeOnlyLines(lines []string) []string { return codeOnlyLinesLits(lines, nil) }
+
+// codeOnlyLinesLits は codeOnlyLines と同じだが、lits を渡すと文字列と文字のリテラルを
+// 落とさずに LitMark で始まる印（\x01 番号 \x02）に置き換え、元の綴りを *lits に積む。
+// 印には括弧・波括弧・セミコロン・引用符が無いので、文の区切りを読む側を乱さない。
+func codeOnlyLinesLits(lines []string, lits *[]string) []string {
 	total := 0
 	for _, l := range lines {
 		total += len(l)
@@ -34,6 +40,7 @@ func codeOnlyLines(lines []string) []string {
 	for i, line := range lines {
 		start := len(buf)
 		inStr, inChar := false, false
+		litStart := 0
 		for j := 0; j < len(line); j++ {
 			c := line[j]
 			switch {
@@ -49,6 +56,9 @@ func codeOnlyLines(lines []string) []string {
 				}
 				if (inStr && c == '"') || (inChar && c == '\'') {
 					inStr, inChar = false, false
+					if lits != nil {
+						buf = appendLitMark(buf, lits, line[litStart:j+1])
+					}
 				}
 			case c == '/' && j+1 < len(line) && line[j+1] == '*':
 				inBlock = true
@@ -56,12 +66,16 @@ func codeOnlyLines(lines []string) []string {
 			case c == '/' && j+1 < len(line) && line[j+1] == '/':
 				j = len(line) // 行コメント: 以降は捨てる
 			case c == '"':
-				inStr = true
+				inStr, litStart = true, j
 			case c == '\'':
-				inChar = true
+				inChar, litStart = true, j
 			default:
 				buf = append(buf, c)
 			}
+		}
+		if (inStr || inChar) && lits != nil {
+			// 行の終わりまで閉じなかったリテラル（\ で次の行へ続く文字列）も、ここまでを1つにする
+			buf = appendLitMark(buf, lits, line[litStart:])
 		}
 		end := len(buf)
 		// 条件スタックを進めるのはディレクティブ行だけ。ここで文字列にすると
@@ -81,6 +95,19 @@ func codeOnlyLines(lines []string) []string {
 		out[i] = all[sp.start:sp.end]
 	}
 	return out
+}
+
+// LitMark と LitEnd は CodeLinesLits がリテラルの代わりに置く印の両端。
+const (
+	LitMark = '\x01'
+	LitEnd  = '\x02'
+)
+
+func appendLitMark(buf []byte, lits *[]string, lit string) []byte {
+	buf = append(buf, LitMark)
+	buf = strconv.AppendInt(buf, int64(len(*lits)), 10)
+	*lits = append(*lits, lit)
+	return append(buf, LitEnd)
 }
 
 // isDirectiveLine は前処理ディレクティブ行かを、文字列を作らずに判定する。
@@ -187,3 +214,10 @@ func (c codeOnlyCache) mentionsInCode(file string, lines []string, line int, wor
 // CodeLines は行列からコメントと文字列（と #if 0 の中）を落とした行列を返す。
 // 行の数と位置は元のまま。ファイルごとに何度も引くなら呼び出し側で控えること。
 func CodeLines(lines []string) []string { return codeOnlyLines(lines) }
+
+// CodeLinesLits は CodeLines と同じだが、文字列と文字のリテラルを落とさずに印へ置き換え、
+// その綴りを返す（印の番号が添字）。条件の文字列を見せるときに、リテラルを戻すため。
+func CodeLinesLits(lines []string) (code, lits []string) {
+	code = codeOnlyLinesLits(lines, &lits)
+	return code, lits
+}

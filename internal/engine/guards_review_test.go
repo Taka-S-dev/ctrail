@@ -70,3 +70,61 @@ func TestCondFlagsSkipsNumbers(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+// guardsLitsAtX は guardsAtX と同じだが、リテラルを戻して見せる形にする（guardCache と同じ道）。
+func guardsLitsAtX(src string) string {
+	lines := strings.Split(src, "\n")
+	code, lits := search.CodeLinesLits(lines)
+	for i, l := range lines {
+		if strings.Contains(l, "x();") {
+			return strings.Join(finishGuards(guardsRaw(code, 1, i+1, ""), lits), " | ")
+		}
+	}
+	return "?"
+}
+
+// 条件の文字列のリテラルは消さずに見せ、長い条件を縮めても後ろの比較は残す。
+// 波括弧の本体を持つ早い抜け（`if (c) { ...; return; }`）も、その後ろの行に掛ける。
+func TestGuardsKeepLiteralsAndComparisons(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"string literal kept", "void f(void)\n{\n\tif (strncmp(de->d_name, \"map-\", 4) != 0)\n\t\treturn;\n\tx();\n}",
+			`!(strncmp(de->d_name, "map-", 4) != 0)`},
+		{"string literal first", "void f(void)\n{\n\tif (!strcmp(\"cmac(aes128)\", cmd->alg_name)) {\n\t\tx();\n\t}\n}",
+			`if !strcmp("cmac(aes128)", cmd->alg_name)`},
+		{"char literal case", "void f(int c)\n{\n\tswitch (c) {\n\tcase 'x':\n\t\tx();\n\t}\n}", "case 'x'"},
+		{"long literal shortened", "void f(void)\n{\n\tif (g(\"a very long literal text here\")) {\n\t\tx();\n\t}\n}",
+			`if g("a very long l...")`},
+		{"comparison kept when long", "void f(void)\n{\n\tif ((fpin = AllocateFile(statfile_with_a_long_name, PG_BINARY_R)) == NULL)\n\t\treturn;\n\tx();\n}",
+			`!((fpin = AllocateFile(...)) == NULL)`},
+		{"early return with a block body", "void f(void)\n{\n\tif (unroll <= i->iov_offset) {\n\t\ti->iov_offset -= unroll;\n\t\treturn;\n\t}\n\tx();\n}",
+			`!(unroll <= i->iov_offset)`},
+		{"block that does not exit", "void f(void)\n{\n\tif (a) {\n\t\treturn;\n\t\ty();\n\t}\n\tx();\n}", ""},
+		{"block exit followed by else", "void f(void)\n{\n\tif (a) {\n\t\treturn;\n\t} else {\n\t\ty();\n\t}\n\tx();\n}", ""},
+		{"block exit in else if chain", "void f(void)\n{\n\tif (a)\n\t\ty();\n\telse if (b) {\n\t\treturn;\n\t}\n\tx();\n}", ""},
+		{"loop block with break", "void f(void)\n{\n\twhile (a) {\n\t\tbreak;\n\t}\n\tx();\n}", ""},
+	}
+	for _, c := range cases {
+		if got := guardsLitsAtX(c.src); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCondClip(t *testing.T) {
+	cases := []struct {
+		in   string
+		max  int
+		want string
+	}{
+		{"a && b", 60, "a && b"},
+		{"!(strcmp(mapping_de->d_name, \".\") == 0 || strcmp(mapping_de->d_name, \"..\") == 0)", 60,
+			`!(strcmp(mapping_de->d_name, ".") == 0 || strcmp(...) == 0)`},
+		// 括弧で縮まらなければ真ん中を落として、尻の比較を残す
+		{strings.Repeat("a", 60) + " == NULL", 40, strings.Repeat("a", 22) + " ... aaaaa == NULL"},
+	}
+	for _, c := range cases {
+		if got := condClip(c.in, c.max); got != c.want {
+			t.Errorf("condClip(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

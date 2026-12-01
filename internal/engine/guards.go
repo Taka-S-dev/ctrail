@@ -2,8 +2,10 @@ package engine
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
 )
@@ -27,9 +29,14 @@ type guardFrame struct {
 	// elseOf は `else if` の鎖で、前の if の条件（外側から）。`if (a) ... else if (b) {` の
 	// 中は a が偽のときだけ実行される
 	elseOf []string
+	// exits は、この塊の中で最後に読んだ文が return / goto など、後ろへ続かない文であること。
+	// `if (c) { ...; return; }` を閉じたとき、その後ろの行は !(c) のときだけ実行される
+	exits bool
 }
 
-const guardCondMax = 48
+// guardCondMax は条件 1 つの長さの目安。超えたら呼び出しの引数を中から ... にして縮める
+// （後ろの比較 `== NULL` は落とさない。落とすと意味が逆に読める）
+const guardCondMax = 60
 
 var (
 	reGuardIf     = regexp.MustCompile(`^(?:else\s+)?if\s*\(`)
@@ -77,9 +84,10 @@ func macroLoopHead(rest string) int {
 	return -1
 }
 
+// shortCond は条件の空白を詰める。長さはここでは縮めない（否定を付けてから、
+// 見せる直前に condClip で縮める）。
 func shortCond(c string) string {
-	c = strings.Join(strings.Fields(c), " ")
-	return clipText(c, guardCondMax)
+	return strings.Join(strings.Fields(c), " ")
 }
 
 // guardsIn は code（コメントと文字列を落とした行列）の、start 行から始まる関数の中の
@@ -91,6 +99,11 @@ func guardsIn(code []string, start, line int) []string {
 // guardsBefore は guardsIn と同じだが、line 行の頭の prefix（その行の、聞きたい文より前の
 // 部分）も読む。`if (!p) return -ENOMEM;` の return のように、条件と文が 1 行にあるとき。
 func guardsBefore(code []string, start, line int, prefix string) []string {
+	return finishGuards(guardsRaw(code, start, line, prefix), nil)
+}
+
+// guardsRaw は条件を縮めず、リテラルの印も戻さずに返す。
+func guardsRaw(code []string, start, line int, prefix string) []string {
 	if start < 1 || line <= start || line > len(code) {
 		return nil
 	}
@@ -118,6 +131,8 @@ func guardsBefore(code []string, start, line int, prefix string) []string {
 	if !opened {
 		return nil
 	}
+	// 聞かれた行の、聞きたい文より前の部分（`if (err) goto out;` の `if (err)`）も読む
+	text.WriteString(prefix)
 	s := text.String()
 	stack := []guardFrame{{kind: "block"}}
 	var pend *guardFrame     // 制御文の見出しを読んだが、まだ { か文が来ていない
@@ -150,6 +165,10 @@ func guardsBefore(code []string, start, line int, prefix string) []string {
 		if stmtStart {
 			rest := s[i:]
 			top := &stack[len(stack)-1]
+			// 塊の中の最後の文が抜ける文か。閉じる } と空の文は文として数えない
+			if c != '}' && c != ';' {
+				top.exits = pend == nil && len(singles) == 0 && reGuardExit.MatchString(rest) && !strings.HasPrefix(rest, "{")
+			}
 			switch {
 			case reGuardCase.MatchString(rest) && top.kind == "switch":
 				m := reGuardCase.FindStringSubmatch(rest)
@@ -258,6 +277,15 @@ func guardsBefore(code []string, start, line int, prefix string) []string {
 				lastIf = nil
 				if f.kind == "if" {
 					lastIf = chainOf(f)
+					// `if (c) { ...; return; }` の後ろは !(c) のときだけ。else if の鎖の中と、
+					// 波括弧の無い制御文の本体（`for (...) if (c) { break; }`）は外す
+					// else が続くなら、その中にも !(c) が重ねて出るので付けない
+					next := strings.TrimLeft(s[i+1:], " \t\r\n")
+					elseNext := strings.HasPrefix(next, "else") && (len(next) == 4 || !isIdentByte(next[4]))
+					if f.exits && len(f.elseOf) == 0 && len(f.pre) == 0 && !elseNext {
+						top := &stack[len(stack)-1]
+						top.early = append(top.early, negate(f.cond))
+					}
 				}
 			}
 			stmtStart = true
@@ -357,6 +385,7 @@ type guardCache struct {
 
 type guardFile struct {
 	code []string
+	lits []string // code の中のリテラルの印が指す、元の綴り
 	frs  []search.FuncRange
 }
 
@@ -402,7 +431,7 @@ func (g *guardCache) file(absFile string) *guardFile {
 	if !ok {
 		f = &guardFile{}
 		if lines, err := search.CachedLines(absFile); err == nil {
-			f.code = search.CodeLines(lines)
+			f.code, f.lits = search.CodeLinesLits(lines)
 			f.frs = search.CachedFunctionRanges(absFile)
 		}
 		g.files[absFile] = f
@@ -422,7 +451,134 @@ func (g *guardCache) before(absFile string, line int, prefix string) []string {
 	if start == 0 {
 		return nil
 	}
-	return guardsBefore(f.code, start, line, prefix)
+	return finishGuards(guardsRaw(f.code, start, line, prefix), f.lits)
+}
+
+// finishGuards は条件を見せる形にする。リテラルの印を元の綴り（長ければ縮めて）に戻し、
+// 長い条件は condClip で縮める。
+func finishGuards(conds []string, lits []string) []string {
+	for i, c := range conds {
+		conds[i] = condClip(restoreLits(c, lits), guardCondMax)
+	}
+	return conds
+}
+
+// guardLitMax はリテラル 1 つを見せる長さの目安（引用符を除く）。超えたら頭だけ残す
+const guardLitMax = 16
+
+// restoreLits は印（\x01 番号 \x02）を元のリテラルに戻す。表に無い番号（lits を
+// 持たずに読んだとき）は "..." にする。
+func restoreLits(c string, lits []string) string {
+	if !strings.ContainsRune(c, search.LitMark) {
+		return c
+	}
+	var b strings.Builder
+	for i := 0; i < len(c); i++ {
+		if c[i] != search.LitMark {
+			b.WriteByte(c[i])
+			continue
+		}
+		j := strings.IndexByte(c[i:], search.LitEnd)
+		if j < 0 {
+			break
+		}
+		n, err := strconv.Atoi(c[i+1 : i+j])
+		if err != nil || n < 0 || n >= len(lits) {
+			b.WriteString(`"..."`)
+		} else {
+			b.WriteString(shortLit(lits[n]))
+		}
+		i += j
+	}
+	return b.String()
+}
+
+// shortLit は長いリテラルを、頭と ... に縮める（`"could not ope..."`）。
+func shortLit(lit string) string {
+	if len(lit) < 2 {
+		return lit
+	}
+	q := lit[0]
+	body := lit[1:]
+	if strings.HasSuffix(body, string(q)) {
+		body = body[:len(body)-1]
+	}
+	if len(body) <= guardLitMax {
+		return lit
+	}
+	cut := guardLitMax - 3
+	for cut > 0 && !utf8.RuneStart(body[cut]) {
+		cut--
+	}
+	head := body[:cut]
+	// エスケープの途中で切らない
+	if n := len(head) - len(strings.TrimRight(head, "\\")); n%2 == 1 {
+		head = head[:len(head)-1]
+	}
+	return string(q) + head + "..." + string(q)
+}
+
+// condClip は長い条件を縮める。呼び出しの引数を、長いものから `f(...)` にしていき、
+// それでも長ければ真ん中を ... にして頭と尻を残す。尻を残すのは、`(fp = open(x)) == NULL`
+// の `== NULL` を切ると、条件の意味が逆に読めるため。文字列の中の括弧は数えない。
+func condClip(c string, max int) string {
+	for len(c) > max {
+		bestOpen, bestClose := -1, -1
+		var stack []int
+		inQ := byte(0)
+		for i := 0; i < len(c); i++ {
+			ch := c[i]
+			if inQ != 0 {
+				if ch == '\\' {
+					i++
+				} else if ch == inQ {
+					inQ = 0
+				}
+				continue
+			}
+			switch ch {
+			case '"', '\'':
+				inQ = ch
+			case '(':
+				stack = append(stack, i)
+			case ')':
+				if len(stack) == 0 {
+					continue
+				}
+				o := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				// 呼び出しの引数（名前の直後の括弧）だけ。中身が既に ... なら縮めない
+				k := o - 1
+				for k >= 0 && c[k] == ' ' {
+					k--
+				}
+				if k < 0 || !isIdentByte(c[k]) || c[o+1:i] == "..." {
+					continue
+				}
+				if i-o > bestClose-bestOpen {
+					bestOpen, bestClose = o, i
+				}
+			}
+		}
+		if bestOpen < 0 || bestClose-bestOpen-1 <= 3 {
+			break
+		}
+		c = c[:bestOpen+1] + "..." + c[bestClose:]
+	}
+	if len(c) <= max {
+		return c
+	}
+	// 真ん中を落とす。頭を多めに、尻（比較の相手）も残す
+	tail := max / 3
+	head := max - tail - 5
+	for head > 0 && !utf8.RuneStart(c[head]) {
+		head--
+	}
+	t := len(c) - tail
+	for t < len(c) && !utf8.RuneStart(c[t]) {
+		t++
+	}
+	return strings.TrimRight(c[:head], " ") + " ... " + strings.TrimLeft(c[t:], " ")
 }
 
 // negate は条件の否定を短く書く。`!x` の否定は `x`、`!(a && b)` は `a && b`、

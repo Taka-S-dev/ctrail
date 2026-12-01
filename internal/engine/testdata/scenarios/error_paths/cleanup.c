@@ -88,7 +88,7 @@ err:
 }
 
 // want exits-labels setup = unlock:1>- free_q:1>free_p free_p:2>-
-// want exits-when setup = 16:if_!p 18:p;if_n_>_64 22:p;!(n_>_64);if_!q 27:p;!(n_>_64);if_n_==_3 30:p;!(n_>_64);if_n_==_4 36:if_err 37:!(err) 42:-
+// want exits-when setup = 16:if_!p 18:p;if_n_>_64 22:p;!(n_>_64);if_!q 27:p;!(n_>_64);q;if_n_==_3 30:p;!(n_>_64);q;!(n_==_3);if_n_==_4 36:if_err 37:!(err) 42:-
 // want exits-leaks setup = 30:malloc:p 30:calloc:q 30:mutex_lock:c->lock
 // want exits-labels nested = retry:1>- out:1>-
 // want exits-leaks nested = 53:malloc:p
