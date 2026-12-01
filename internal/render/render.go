@@ -1550,8 +1550,14 @@ func Includes(r engine.IncludesResult) string {
 		extra = fmt.Sprintf("; %d source file(s) reached", r.Sources)
 	}
 	b.line("%s %s: %d file(s) in %d level(s)%s", r.File, verb, r.Total, len(r.Levels), extra)
+	if r.Filter != "" {
+		b.line("listed: %d of them (%s)", r.Listed, r.Filter)
+	}
 	for _, lv := range r.Levels {
 		b.line("depth %d: %d", lv.Depth, len(lv.Files))
+		if r.Count {
+			continue
+		}
 		for i, f := range lv.Files {
 			if i == maxRows {
 				b.more(i, len(lv.Files))
@@ -1561,7 +1567,9 @@ func Includes(r engine.IncludesResult) string {
 		}
 	}
 	// 近さで選んだ #include は、ビルドの -I の順では別のヘッダーのことがある
-	if len(r.Guessed) > 0 {
+	if len(r.Guessed) > 0 && r.Count {
+		b.line("guessed: %d #include(s) matched several headers of the same name; the nearest was taken", len(r.Guessed))
+	} else if len(r.Guessed) > 0 {
 		b.line("guessed: %d #include(s) matched several headers of the same name; the nearest was taken, which the build's -I order may not do", len(r.Guessed))
 		for i, g := range r.Guessed {
 			if i == maxRows {

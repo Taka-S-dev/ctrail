@@ -90,7 +90,7 @@ ctrail impact hand_state
 | `expand EXPR\|FILE:LINE` | 式か、行の文のマクロを、プリプロセッサと同じやり方で展開する（`--steps` で 1 段ずつ、`--use NAME=FILE[:LINE]` で複数の `#define` から 1 つを選ぶ）。`macro --expand` でも同じ |
 | `enum TYPE\|MEMBER` | enum のメンバーと値、`#if` の条件、コメント |
 | `value N` | N と等しい enum のメンバーと `#define`（`--prefix TLS_ST_` で 1 つの仲間に絞る） |
-| `includes FILE` / `includers FILE` | ファイルが `#include` しているもの／それを `#include` しているもの。ヘッダーを変えたときに届くソースまで（`includers --depth` は 30 まで） |
+| `includes FILE` / `includers FILE` | ファイルが `#include` しているもの／それを `#include` しているもの。ヘッダーを変えたときに届くソースまで（`includers` は `--depth N` が無ければ新しいファイルが出なくなるまで辿ります。`--sources` でソースファイルだけ、`--dir D` で D の下だけを並べ、`--count` で数だけを出します） |
 | `unused [DIR\|FILE]` | 自分のファイルの中で使われていない static 関数（消し忘れ、登録し忘れのハンドラー）。`--global` で、ツリーのどこからも使われていない static でない関数 |
 | `cycles [DIR\|FILE]` | 再帰（自分や互いを呼び合う関数）を呼び出しの行と一緒に。`--includes` で `#include` の輪 |
 | `hubs [DIR\|FILE]` | 呼び出し元と呼び出し先の多い関数（DIR の中で `#define` した関数形のマクロ越しの呼び出しも数える）。`--headers` で、取り込むソースの多いヘッダー |

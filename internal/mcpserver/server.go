@@ -431,7 +431,11 @@ type targetsIn struct {
 
 type includesIn struct {
 	File  string `json:"file" jsonschema:"path relative to the root, or absolute"`
-	Depth int    `json:"depth,omitempty" jsonschema:"levels to follow (default 1 for includes, 3 for includers; max 6 for includes, 30 for includers)"`
+	Depth int    `json:"depth,omitempty" jsonschema:"levels to follow (includes: default 1, max 6; includers: default 0 walks until nothing new appears, max 30)"`
+	// 以下は includers だけ
+	Sources bool   `json:"sources,omitempty" jsonschema:"includers only: list only the source files (.c, .cpp, ...) reached; counts stay for all files"`
+	Dir     string `json:"dir,omitempty" jsonschema:"includers only: list only the files under this directory; counts stay for all files"`
+	Count   bool   `json:"count,omitempty" jsonschema:"includers only: return only the numbers (files and source files, per level)"`
 	GraphOpt
 	JSONOpt
 }
@@ -913,7 +917,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 
 	mcp.AddTool(s, &mcp.Tool{Name: "includers", Description: "The files that #include a file, level by level, up to the source files a header change reaches (they are counted). Same-named headers elsewhere are told apart by resolving each #include."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in includesIn) (*mcp.CallToolResult, any, error) {
-			r, err := e.Includers(ctx, in.File, in.Depth)
+			r, err := e.IncludersWith(ctx, engine.IncludersOptions{File: in.File, Depth: in.Depth, Sources: in.Sources, Dir: in.Dir, Count: in.Count})
 			if err != nil {
 				return nil, nil, err
 			}

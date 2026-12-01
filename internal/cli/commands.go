@@ -697,12 +697,22 @@ func cmdIncludes(reverse bool) func(context.Context, *call) error {
 		if reverse {
 			def, name = 3, "includers"
 		}
-		depth := c.fs.Int("depth", def, "levels to follow (max 6; includers up to 30, it says when new files still appear)")
+		if reverse {
+			def = 0
+		}
+		depth := c.fs.Int("depth", def, "levels to follow (includes: max 6; includers: default 0 walks until nothing new appears, up to 30)")
+		var sources, count *bool
+		var dir *string
+		if reverse {
+			sources = c.fs.Bool("sources", false, "list only the source files (.c, .cpp, ...) reached; the counts stay for all files")
+			count = c.fs.Bool("count", false, "print only the numbers (files and source files, per level)")
+			dir = c.fs.String("dir", "", "list only the files under this directory; the counts stay for all files")
+		}
 		format := c.graphFlag()
 		if err := c.parse(); err != nil {
 			return err
 		}
-		if err := c.need(1, name+" FILE [--depth N]"); err != nil {
+		if err := c.need(1, name+" FILE [--depth N]"+map[bool]string{true: " [--sources] [--dir D] [--count]"}[reverse]); err != nil {
 			return err
 		}
 		e, err := c.engine()
@@ -711,7 +721,7 @@ func cmdIncludes(reverse bool) func(context.Context, *call) error {
 		}
 		var r engine.IncludesResult
 		if reverse {
-			r, err = e.Includers(ctx, c.pos[0], *depth)
+			r, err = e.IncludersWith(ctx, engine.IncludersOptions{File: c.pos[0], Depth: *depth, Sources: *sources, Dir: *dir, Count: *count})
 		} else {
 			r, err = e.Includes(ctx, c.pos[0], *depth)
 		}

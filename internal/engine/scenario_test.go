@@ -72,6 +72,7 @@ import (
 //	// want impact-how NAME = f:how      3 段目までの関数と、Via との関係（空白は -）
 //	// want impact-regs NAME = a b      辿っていない関数ポインタへの登録の名前の集合
 //	// want includers FILE DEPTH = a b  取り込んでいるファイル（全段）の集合
+//	// want includers-sources FILE DEPTH = a.c  --sources で残る翻訳単位（DEPTH 0 は辿り切る）
 //	// want includers-more FILE DEPTH = n  段の上限で止めたとき、次の段で新しく見つかる数
 //	// want indirect-to NAME = m>f m>g  callees が関数ポインタの呼び出しごとに引いた行き先
 //	//                                  （引けなければ m>none）
@@ -473,9 +474,9 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			names = append(names, g.Name)
 		}
 		return setString(names), nil
-	case "includers", "includers-more":
+	case "includers", "includers-more", "includers-sources":
 		n, _ := strconv.Atoi(arg(1))
-		r, err := e.Includers(ctx, arg(0), n)
+		r, err := e.IncludersWith(ctx, IncludersOptions{File: arg(0), Depth: n, Sources: c.query == "includers-sources"})
 		if err != nil {
 			return "", err
 		}

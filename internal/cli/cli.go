@@ -164,7 +164,7 @@ func init() {
 		{"typeof", "FILE:LINE EXPR", "the struct type of a variable or member chain (s->method) at a line", cmdTypeOf},
 		{"targets", "MEMBER|FILE:LINE [MEMBER] [--type T] [--dir D]", "which functions a call through a function-pointer member or variable can reach", cmdTargets},
 		{"includes", "FILE [--depth N] [--format dot|mermaid]", "the files FILE #includes, resolved inside the tree", cmdIncludes(false)},
-		{"includers", "FILE [--depth N] [--format dot|mermaid]", "the files that #include FILE, up to the source files a header change reaches", cmdIncludes(true)},
+		{"includers", "FILE [--depth N] [--sources] [--dir D] [--count] [--format dot|mermaid]", "the files that #include FILE, up to the source files a header change reaches", cmdIncludes(true)},
 		{"macro", "NAME... | --expand EXPR|FILE:LINE", "the integer value of #define macros, with the macros it went through (--expand: expand an expression)", cmdMacro},
 		{"expand", "EXPR|FILE:LINE [--steps] [--use NAME=FILE[:LINE]]", "expand the macros of an expression or of the statement at a line, as the preprocessor would", cmdExpand},
 		{"enum", "TYPE|MEMBER", "the members of an enum with their values, #if conditions and comments", cmdEnum},

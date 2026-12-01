@@ -75,7 +75,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | Is any static function dead? | `unused DIR` (a listed function: no use seen; "may be used" rows can still be used; neither proves deleting is safe) |
 | Is any exported function unused in the whole tree? | `unused --global` (needs gtags; check the "maybe" rows) |
 | What can this patch break? | `impact --diff FILE` (a unified diff; `-` reads stdin; git, svn and diff -u all work) |
-| What does a header change reach? | `includers FILE` (counts the source files reached); `includes FILE` the other way |
+| What does a header change reach? | `includers FILE` (walks to the end and counts the source files reached; `--count` for the numbers only, `--sources` to list only .c files); `includes FILE` the other way |
 | Read one function | `body F` or `body FILE:LINE` (one line: the whole function around it; for a range use `read`) |
 | Read a file in Shift_JIS / EUC-JP | `read FILE:START-END` — your own file reader may garble it silently |
 | Read one case of a huge switch | `body F --at 120,340` |

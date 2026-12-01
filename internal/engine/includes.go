@@ -39,6 +39,11 @@ type IncludesResult struct {
 	// #include。コンパイラが使うのはビルドの -I の順で決まるので、To ではなく Others の
 	// どれかのこともある（推測で結んだ段）
 	Guessed []IncludeGuess `json:"guessed,omitempty"`
+	// Count は数だけを答えること（--count）。Listed は Sources / Dir で絞ったときの、
+	// 一覧に残したファイルの数。Filter はその絞り方の説明
+	Count  bool   `json:"count_only,omitempty"`
+	Listed int    `json:"listed,omitempty"`
+	Filter string `json:"filter,omitempty"`
 	// Links は辿った #include の組（From が To を取り込む）。グラフに描くためのもので、
 	// JSON には出さない（段ごとの一覧と同じことを言う）
 	Links []IncludeLink `json:"-"`
@@ -64,7 +69,66 @@ const (
 	includersMaxDepth  = 30
 	includesMaxFiles   = 3000
 	includesTimeBudget = 30 * time.Second
+	// includersMaxFiles は逆向きで辿るファイルの上限。表から引くだけなので、数えるのは
+	// 安い（linux の spinlock.h で 2 万を超える）。一覧を出す数は表示の側で絞る
+	includersMaxFiles = 50000
 )
+
+// IncludersOptions は includers の指定。Depth が 0 なら辿り切る（新しいファイルが出なく
+// なるまで、上限 includersMaxDepth）。Sources は一覧を翻訳単位（.c / .cpp）だけに、Dir は
+// その下のファイルだけにする（数は全体のまま）。Count は数だけを答える。
+type IncludersOptions struct {
+	File    string
+	Depth   int
+	Sources bool
+	Dir     string
+	Count   bool
+}
+
+// IncludersWith は Includers に一覧の絞り方を足したもの。
+func (e *Engine) IncludersWith(ctx context.Context, o IncludersOptions) (IncludesResult, error) {
+	res, err := e.walkIncludes(ctx, o.File, o.Depth, true)
+	if err != nil {
+		return res, err
+	}
+	res.Count = o.Count
+	if !o.Sources && o.Dir == "" {
+		return res, nil
+	}
+	scope := ""
+	if o.Dir != "" {
+		if scope, err = e.Dir(o.Dir); err != nil {
+			return res, err
+		}
+	}
+	var what []string
+	if o.Sources {
+		what = append(what, "source files")
+	}
+	if o.Dir != "" {
+		what = append(what, "under "+e.Rel(scope))
+	}
+	res.Filter = strings.Join(what, " ")
+	// 空になった段も残す（段の数は辿った深さのまま）
+	for i, lv := range res.Levels {
+		var keep []string
+		for _, f := range lv.Files {
+			if o.Sources && !isUnitFile(f) {
+				continue
+			}
+			if scope != "" && !underDir(e.Abs(f), scope) {
+				continue
+			}
+			keep = append(keep, f)
+		}
+		res.Listed += len(keep)
+		if keep == nil {
+			keep = []string{}
+		}
+		res.Levels[i].Files = keep
+	}
+	return res, nil
+}
 
 // isUnitFile は翻訳単位（.c / .cpp など）か。分類は search.KindOf に 1 つにまとめてある。
 func isUnitFile(p string) bool { return search.KindOf(p) == search.KindUnit }
@@ -91,8 +155,14 @@ func (e *Engine) walkIncludes(ctx context.Context, file string, depth int, rever
 	if depth <= 0 {
 		depth = 1
 		if reverse {
-			depth = 3
+			// 取り込み元は表から引くので、辿り切っても安い（pg の htup_details.h で 6 段、1 秒）。
+			// 途中で止めると「何がコンパイルし直しになるか」の答えが欠ける
+			depth = includersMaxDepth
 		}
+	}
+	maxFiles := includesMaxFiles
+	if reverse {
+		maxFiles = includersMaxFiles
 	}
 	if reverse {
 		depth = clamp(depth, 1, includersMaxDepth)
@@ -122,7 +192,7 @@ func (e *Engine) walkIncludes(ctx context.Context, file string, depth int, rever
 		reachedDepth = d == depth
 		var next []string
 		for _, f := range frontier {
-			if ctx.Err() != nil || time.Now().After(deadline) || res.Total >= includesMaxFiles {
+			if ctx.Err() != nil || time.Now().After(deadline) || res.Total >= maxFiles {
 				res.Truncated = true
 				break
 			}
@@ -197,10 +267,10 @@ func (e *Engine) walkIncludes(ctx context.Context, file string, depth int, rever
 	})
 	switch {
 	case res.Truncated:
-		res.Hint = "stopped early (" + strconv.Itoa(includesMaxFiles) + " files or 30s), so this is a lower bound; lower --depth"
+		res.Hint = "stopped early (" + strconv.Itoa(maxFiles) + " files or 30s), so this is a lower bound; lower --depth"
 	case res.More > 0:
 		res.Hint = "stopped at depth " + strconv.Itoa(depth) + " while new files were still appearing (" + strconv.Itoa(res.More) +
-			" more at the next level); raise --depth (up to " + strconv.Itoa(includersMaxDepth) + ") to walk until nothing new appears"
+			" more at the next level); leave out --depth to walk until nothing new appears"
 	case res.Total == 0 && reverse:
 		res.Hint = "nothing includes " + start + " by name; it may be pulled in through a macro (#include FOO_H) or by the build's include path under another name"
 	case res.Total == 0:
