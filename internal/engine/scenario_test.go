@@ -26,6 +26,7 @@ import (
 //	// want callees NAME = A B        直接の呼び出し先（既定の絞り込みの後）の集合
 //	// want indirect NAME = m n       関数ポインタ経由の呼び出しのメンバー名の集合
 //	// want targets MEMBER TYPE = f g 関数ポインタのメンバーに入りうる関数の集合
+//	// want targets-def NAME [TYPE] = f@file  行き先と、その定義のファイル（ルート相対、/ 区切り）
 //	// want path FROM TO = a>b>c      経路（見つからないなら = none）
 //	// want path-all FROM TO K = a>b>c a>d>c  --all で返る経路の集合（K 本まで）
 //	// want impact NAME = A B         影響の届く関数（全段）の集合
@@ -692,6 +693,20 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 		var names []string
 		for _, x := range r.Targets {
 			names = append(names, x.Func)
+		}
+		return setString(names), nil
+	case "targets-def":
+		r, err := e.Targets(ctx, TargetsOptions{Member: arg(0), Struct: arg(1)})
+		if err != nil {
+			return "", err
+		}
+		var names []string
+		for _, x := range append(r.Targets, r.Untyped...) {
+			f := "-"
+			if x.Def != nil {
+				f = x.Def.File
+			}
+			names = append(names, x.Func+"@"+f)
 		}
 		return setString(names), nil
 	case "refs-recv":

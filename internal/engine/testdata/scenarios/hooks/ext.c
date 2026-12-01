@@ -30,3 +30,4 @@ void _PG_init(void)
     shmem_hook = my_shmem;
 #endif
 }
+// want targets-def ExecutorRun_hook = my_ExecutorRun@ext.c

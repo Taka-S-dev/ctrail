@@ -124,7 +124,7 @@ func (e *Engine) ptrVarTargets(ctx context.Context, name, scope string, defs boo
 		if defs && t.ParamOf == "" {
 			for _, h := range e.indexDefs(ctx, fn) {
 				if h.Kind == "func" {
-					t.Def = &Loc{File: h.File, Line: h.Line}
+					t.Def = &Loc{File: e.Rel(h.File), Line: h.Line}
 					break
 				}
 			}
