@@ -283,6 +283,7 @@ type locksIn struct {
 	Word string `json:"word,omitempty" jsonschema:"function name (resolved to its definition)"`
 	File string `json:"file,omitempty" jsonschema:"file of the function; use with line to pick one of several definitions"`
 	Line int    `json:"line,omitempty" jsonschema:"any line inside the function"`
+	All  bool   `json:"all,omitempty" jsonschema:"keep calls to macros (Assert, getters) in the list of calls made with a lock held"`
 	JSONOpt
 }
 
@@ -639,9 +640,9 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outGraph(e, in.JSONOpt, in.GraphOpt, r, func() string { return render.Callers(r) }, func(f string) string { return render.CallersGraph(r, f) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "locks", Description: "Lock context inside one function: each acquire and release (spin_lock, mutex_lock, down/up, rcu_read_lock, lock_sock, LWLockAcquire, LockBuffer, pthread_mutex_*, CRYPTO_THREAD_*, and names shaped like *_lock / *_unlock), the locks held at each call, the returns that leave a lock held, and releases of a lock not taken on that path. Followed per path through if/else, switch, loops and goto. A heuristic: locks are matched by argument text (no aliasing) and locks taken inside callees are not seen unless the name looks like a lock. Use callers held=true for the locks held at each call of a function (e.g. one ending in _locked)."},
+	mcp.AddTool(s, &mcp.Tool{Name: "locks", Description: "Lock context inside one function: each acquire and release (spin_lock, mutex_lock, down/up, rcu_read_lock, lock_sock, LWLockAcquire, LockBuffer, pthread_mutex_*, CRYPTO_THREAD_*, and names shaped like *_lock / *_unlock), the locks held at each call, the returns that leave a lock held, and releases of a lock not taken on that path. Followed per path through if/else, switch, loops and goto. START_CRIT_SECTION/END_CRIT_SECTION and HOLD_INTERRUPTS/RESUME_INTERRUPTS are tracked as held states. A heuristic: locks are matched by argument text (no aliasing); locks taken inside callees are seen when the name looks like a lock, or when x = F(...) calls a function that returns with x's lock held (one level). Calls to macros made with a lock held are left out unless all=true. Use callers held=true for the locks held at each call of a function (e.g. one ending in _locked)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in locksIn) (*mcp.CallToolResult, any, error) {
-			r, err := e.Locks(ctx, in.Word, in.File, in.Line)
+			r, err := e.LocksWith(ctx, engine.LocksOptions{Word: in.Word, File: in.File, Line: in.Line, All: in.All})
 			if err != nil {
 				return nil, nil, err
 			}

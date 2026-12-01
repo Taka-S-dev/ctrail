@@ -589,6 +589,9 @@ func Callers(r engine.CallersResult) string {
 			stop += when(n.When) + cond(n.Cond)
 			if r.Held && n.Func != "" && !n.Table {
 				stop += held(n.Held)
+				if len(n.HeldOuter) > 0 {
+					stop += "  [held by the callers above: " + strings.Join(n.HeldOuter, ", ") + "]"
+				}
 			}
 			if n.Arg != "" {
 				stop += fmt.Sprintf("  arg %d: %s", r.Arg, clip(n.Arg, 60))
@@ -2386,6 +2389,9 @@ func Locks(r engine.LocksResult) string {
 		if o.Guessed {
 			g = "  [guessed from the name]"
 		}
+		if o.Returned {
+			g = "  [" + o.Func + " returns it locked]"
+		}
 		b.line("  %5d %-11s %s  %s%s", o.Line, o.Op, o.Lock, clip(o.Text, 80), g)
 	}
 	if len(r.Calls) > 0 {
@@ -2415,7 +2421,7 @@ func Locks(r engine.LocksResult) string {
 		}
 	}
 	if len(r.Unheld) > 0 {
-		b.line("releases of a lock not taken on the path (taken by the caller?):")
+		b.line("releases of a lock not taken on the path (taken by a caller, or by a callee not recognized?):")
 		for _, u := range r.Unheld {
 			m := ""
 			if u.Maybe {

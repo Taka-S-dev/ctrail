@@ -325,9 +325,14 @@ left out of the links.
   used": several families can share a number, so pick the prefix from the code that logged it.
 - **`locks`** reads one function path by path. Locks are matched by the text of their
   argument (no aliasing), a lock taken inside a callee is seen only when the callee's name
-  looks like a lock call, loops are walked once and only the first `#if` branch is read. `?`
-  means held on some paths only. A lock API it does not know can be added under `"locks"` in
-  `.ctrail/config.json`. Read the lines before reporting a leaked lock.
+  looks like a lock call or when `x = F(...)` calls an `F` that returns with `x` locked (read
+  one level down, marked `returns it locked`), loops are walked once and only the first `#if`
+  branch is read. `?` means held on some paths only. Critical sections
+  (`START_CRIT_SECTION`) are held states too. Calls to macros and getters are left out of the
+  call list unless `--all`. A lock API or another begin/end pair can be added under `"locks"`
+  in `.ctrail/config.json` (`"arg": 0` for a pair without an argument). `callers F --held
+  --depth 2` also shows the locks held by the callers above. Read the lines before reporting
+  a leaked lock.
 - **`exits`** pairs acquires with releases by name (malloc/free, get/put, open/close, lock
   pairs, `X_new`/`X_free`). A flagged path is a candidate: it is not flagged when it is the
   acquire's own failure check, returns the variable, hands it on or passes it to a

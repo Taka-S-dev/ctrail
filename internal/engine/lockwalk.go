@@ -534,6 +534,20 @@ func (w *lkWalker) evalCalls(e lkExpr, in lkSet, inCond, stmt bool) (lkSet, []lk
 					w.calls[ck] = &lkCallAcc{line: line, name: c.name, states: out}
 				}
 			}
+			// ロックを持ったまま返す関数: `buf = F(...)` は buf のロックを取ったことにする
+			if class, ok := w.t.returns[c.name]; ok {
+				if m := reLkAssign.FindStringSubmatch(e.text[:c.pos]); m != nil && !strings.HasSuffix(strings.TrimSpace(e.text[:c.pos]), "==") {
+					k := lkKey(class, lockExpr(m[1]))
+					if len(out) > 0 {
+						n := len(w.ops)
+						w.addOp(e.pos+c.pos, c.name, lockAcquire, k, false, e.text)
+						if len(w.ops) > n {
+							w.ops[n].Returned = true
+						}
+					}
+					out = w.mapSet(out, func(h lkHeld) lkHeld { return h.add(k) })
+				}
+			}
 			continue
 		}
 		expr := ""

@@ -62,13 +62,21 @@ type lockTable struct {
 	// names は、名前の形から推すときに、対になる名前があるかを見る識別子の集合（そのファイルの
 	// コード）。nil なら見ない
 	names map[string]bool
+	// returns は、ロックを持ったまま戻り値を返す関数（呼び出し先を読んで分かったもの）→
+	// そのロックの種類。`buf = F(...)` は buf のロックを取ったことにする
+	returns map[string]string
 }
 
 // withNames は、名前から推す取る・放すを、対になる名前（foo_lock なら foo_unlock）が
 // names にあるものに絞った表を返す。process_spin_lock(env) のような、ロックを取らない
 // 名前を拾わないため。
 func (t *lockTable) withNames(names map[string]bool) *lockTable {
-	return &lockTable{ops: t.ops, names: names}
+	return &lockTable{ops: t.ops, names: names, returns: t.returns}
+}
+
+// withReturns は、ロックを持ったまま返す関数の表を足した表を返す。
+func (t *lockTable) withReturns(r map[string]string) *lockTable {
+	return &lockTable{ops: t.ops, names: t.names, returns: r}
 }
 
 // builtinLockTable は、よく使われるロックの関数の表を作る。
@@ -125,6 +133,12 @@ func builtinLockTable() *lockTable {
 	t.ops["LWLockReleaseAll"] = lockOp{kind: lockReleaseAll, class: "LWLock"}
 	set(lockAcquire, "SpinLock", 1, "SpinLockAcquire", "S_LOCK")
 	set(lockRelease, "SpinLock", 1, "SpinLockRelease", "S_UNLOCK")
+	// 対になった始め・終わりの区間も持っている状態として追う（その中で何を呼べるかが決まる）。
+	// ほかの対は .ctrail/config.json の "locks" に arg 0 で足せる
+	set(lockAcquire, "crit_section", 0, "START_CRIT_SECTION")
+	set(lockRelease, "crit_section", 0, "END_CRIT_SECTION")
+	set(lockAcquire, "interrupts_held", 0, "HOLD_INTERRUPTS")
+	set(lockRelease, "interrupts_held", 0, "RESUME_INTERRUPTS")
 	t.ops["LockBuffer"] = lockOp{kind: lockAcquire, class: "buffer", arg: 1, unlockArg: 2, unlockValue: "BUFFER_LOCK_UNLOCK"}
 	set(lockAcquire, "buffer", 1, "LockBufferForCleanup")
 	set(lockTry, "buffer", 1, "ConditionalLockBuffer", "ConditionalLockBufferForCleanup")

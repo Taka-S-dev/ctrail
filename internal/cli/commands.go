@@ -969,6 +969,7 @@ func cmdHubs(ctx context.Context, c *call) error {
 }
 
 func cmdLocks(ctx context.Context, c *call) error {
+	all := c.fs.Bool("all", false, "keep calls to macros (Assert, getters) in the list of calls made with a lock held")
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -980,7 +981,7 @@ func cmdLocks(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	r, err := e.Locks(ctx, word, file, line)
+	r, err := e.LocksWith(ctx, engine.LocksOptions{Word: word, File: file, Line: line, All: *all})
 	if err != nil {
 		return err
 	}

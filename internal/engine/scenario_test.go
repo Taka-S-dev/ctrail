@@ -93,6 +93,9 @@ import (
 //	// want locks-exits NAME = 12:&l(spin)  ロックを持ったまま抜ける行と、そのロック（空白は落とす）
 //	// want locks-calls NAME = 12:f:sk(sock)  ロックを持って呼んでいる行と名前と、そのロック
 //	// want callers-held NAME = f:sk(sock)  呼び出し元と、呼び出しの行で持っているロック（無ければ f:-）
+//	// want callers-held-outer NAME = f:l(spin)(byg)  --depth 2 で、上の段の呼び出し元から運んだロック
+//	//                                  （空白は落とす。無ければ f:-）
+//	// want locks-unheld NAME = 12      取っていないロックを放している行
 //	// want expand EXPR = TEXT          マクロを展開した式（EXPR に " = " は書けない）
 //	// want expand-at FILE:LINE = TEXT  その行の文を展開したもの
 //	// want expand-depth N -- EXPR = TEXT  N 段までだけ展開したもの
@@ -951,6 +954,30 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			for _, x := range r.Calls {
 				rows = append(rows, strconv.Itoa(x.Line)+":"+x.Func+":"+nospace(x.Held))
 			}
+		}
+		return setString(rows), nil
+	case "locks-unheld":
+		r, err := e.Locks(ctx, arg(0), "", 0)
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, u := range r.Unheld {
+			rows = append(rows, strconv.Itoa(u.Line))
+		}
+		return setString(rows), nil
+	case "callers-held-outer":
+		r, err := e.CallersWith(ctx, CallersOptions{Word: arg(0), Depth: 2, Held: true})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, n := range r.Callers {
+			h := strings.ReplaceAll(strings.Join(n.HeldOuter, ","), " ", "")
+			if h == "" {
+				h = "-"
+			}
+			rows = append(rows, n.Func+":"+h)
 		}
 		return setString(rows), nil
 	case "callers-held":

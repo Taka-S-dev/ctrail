@@ -48,6 +48,9 @@ type Engine struct {
 	defProfile *search.Profile
 	profErr    error
 
+	// retLocked は関数の名前 → ロックを持ったまま返すならそのロックの種類（locks.go）
+	retLocked sync.Map
+
 	// kconfigGap は Kconfig が読み込むと書いてあるのにツリーに無いファイル（cond.go）
 	kconfigOnce sync.Once
 	kconfigGap  []string

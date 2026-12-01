@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -20,8 +22,11 @@ type LockOp struct {
 	Func string `json:"func"`
 	Lock string `json:"lock"`
 	// Guessed は、表に無く、名前の形（*_lock / *_unlock など）から取る・放すと推したこと
-	Guessed bool   `json:"guessed,omitempty"`
-	Text    string `json:"text,omitempty"`
+	Guessed bool `json:"guessed,omitempty"`
+	// Returned は、呼び出し先がロックを持ったまま返す（その関数を読んで分かった）ので、
+	// 戻り値を受けた変数のロックを取ったとみなしたこと
+	Returned bool   `json:"returned_locked,omitempty"`
+	Text     string `json:"text,omitempty"`
 }
 
 // LockedCall はロックを持って呼んでいる呼び出し1つ。
@@ -65,13 +70,28 @@ type LocksResult struct {
 	// BackGoto は、後ろへの goto（retry:）を辿らなかったこと
 	BackGoto bool `json:"back_goto,omitempty"`
 	// Capped は、1 点の持ち方の数が上限を超えて、一部の道を捨てたこと
-	Capped bool   `json:"capped,omitempty"`
-	Note   string `json:"note"`
-	Hint   string `json:"hint,omitempty"`
+	Capped bool `json:"capped,omitempty"`
+	// CallsLeftOut は、ロックを持って呼んでいる呼び出しのうち、マクロ（Assert など）の
+	// 呼び出しとして一覧から外した数（--all で残す）
+	CallsLeftOut int `json:"calls_left_out,omitempty"`
+	// ReturnsLocked は、ロックを持ったまま返すと分かった呼び出し先（このロックを追うのに使った）
+	ReturnsLocked []string `json:"returns_locked,omitempty"`
+	Note          string   `json:"note"`
+	Hint          string   `json:"hint,omitempty"`
+}
+
+// LocksOptions は locks の問い合わせ。
+type LocksOptions struct {
+	Word string
+	File string
+	Line int
+	// All は、ロックを持って呼んでいる呼び出しに、マクロの呼び出しも残すこと
+	All bool
 }
 
 const locksNote = "heuristic: locks are matched by the text of their argument (no aliasing), " +
-	"locks taken inside callees are seen only when the callee name looks like a lock (*_lock, *_unlock, lock_*, *_trylock), " +
+	"locks taken inside callees are seen only when the callee name looks like a lock (*_lock, *_unlock, lock_*, *_trylock) " +
+	"or when `x = F(...)` calls a function that returns with a lock held (one level), " +
 	"loop bodies are walked once, only the first branch of #if is read"
 
 // lkScan はロックを追った結果（1 つの関数）。
@@ -204,6 +224,12 @@ func (s *lkScan) result() LocksResult {
 // Locks は関数 word（または file の line 行を含む関数）の本体を読み、ロックを取る・放す所、
 // ロックを持って呼んでいる所、ロックを持ったまま抜ける道を返す。
 func (e *Engine) Locks(ctx context.Context, word, file string, line int) (LocksResult, error) {
+	return e.LocksWith(ctx, LocksOptions{Word: word, File: file, Line: line})
+}
+
+// LocksWith は Locks に --all を足したもの。
+func (e *Engine) LocksWith(ctx context.Context, o LocksOptions) (LocksResult, error) {
+	word, file, line := o.Word, o.File, o.Line
 	if file == "" || line < 1 {
 		if word == "" {
 			return LocksResult{}, errors.New("pass a function name, or file and line")
@@ -228,23 +254,183 @@ func (e *Engine) Locks(ctx context.Context, word, file string, line int) (LocksR
 	if fr.Start == 0 {
 		return LocksResult{}, fmt.Errorf("%s:%d is not inside a function body", e.Rel(abs), line)
 	}
-	s := lockScan(search.CodeLines(lines), fr.Start, fr.End, lockTableFor(e.Root))
+	code := search.CodeLines(lines)
+	t := lockTableFor(e.Root)
+	s := lockScan(code, fr.Start, fr.End, t)
+	// 取っていないロックを放していれば、その変数に `x = F(...)` で入れた F がロックを
+	// 持ったまま返すかを読み、そうなら読み直す（放していなければ読まない: 速さのため）
+	rets := e.returnsLocked(ctx, code, fr.Start, fr.End, t, s)
+	if len(rets) > 0 {
+		s = lockScan(code, fr.Start, fr.End, t.withReturns(rets))
+	}
 	r := s.result()
 	r.Func, r.File, r.Line, r.End = fr.Name, e.Rel(abs), fr.Start, fr.End
 	if r.Func == "" {
 		r.Func = word
 	}
+	for n := range rets {
+		r.ReturnsLocked = append(r.ReturnsLocked, n)
+	}
+	sort.Strings(r.ReturnsLocked)
+	if !o.All {
+		r.Calls, r.CallsLeftOut = e.dropMacroCalls(r.Calls)
+	}
 	r.Locked = strings.HasSuffix(r.Func, "_locked")
+	var hints []string
 	switch {
 	case r.Locked && len(r.Unheld) > 0:
-		r.Hint = "the name ends in _locked: the caller holds the lock, so releasing one not taken here can be by design; `callers " + r.Func + " --held` shows what each caller holds"
+		hints = append(hints, "the name ends in _locked: the caller holds the lock, so releasing one not taken here can be by design; `callers "+r.Func+" --held` shows what each caller holds")
 	case r.Locked:
-		r.Hint = "the name ends in _locked: the caller is expected to hold the lock; `callers " + r.Func + " --held` shows what each caller holds"
+		hints = append(hints, "the name ends in _locked: the caller is expected to hold the lock; `callers "+r.Func+" --held` shows what each caller holds")
+	case len(r.Unheld) > 0:
+		hints = append(hints, "a lock released here but not taken on the path is taken by a caller (`callers "+r.Func+" --held`) or by a callee that returns it locked and was not recognized (only `x = F(...)` one level down is read)")
 	case len(r.Ops) == 0:
-		r.Hint = "no lock calls seen; locks taken by the callers are not visible here (`callers " + r.Func + " --held`), and lock functions with other names can be added under \"locks\" in .ctrail/config.json"
+		hints = append(hints, "no lock calls seen; locks taken by the callers are not visible here (`callers "+r.Func+" --held`), and lock functions with other names can be added under \"locks\" in .ctrail/config.json")
 	}
+	if r.CallsLeftOut > 0 {
+		hints = append(hints, strconv.Itoa(r.CallsLeftOut)+" calls to macros, getters (BufferGetPage, PageIsAllVisible) and common primitives made with a lock held were left out of the list; --all keeps them")
+	}
+	r.Hint = strings.Join(hints, "; ")
 	return r, nil
 }
+
+// reLockGetter は値を読むだけの名前の形（BufferGetPage、PageIsAllVisible、ItemPointerEquals）。
+var reLockGetter = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*?(Get|Is|Equals)[A-Z0-9]\w*$|^[A-Z][A-Za-z0-9]*Equals$`)
+
+// dropMacroCalls は、ロックを持って呼んでいる呼び出しから、マクロの呼び出しと、値を読む
+// だけの名前（BufferGetPage などの形、memcpy などのよくある関数）を外す。_locked で終わる
+// 名前は残す。マクロの名前の表が読めなければ何も外さない。
+func (e *Engine) dropMacroCalls(cs []LockedCall) ([]LockedCall, int) {
+	macros := search.CtagsMacroWait(e.Root, macroWaitBudget)
+	if !macros.Ready {
+		return cs, 0
+	}
+	names := macros.Symbols.Macros
+	isMacro := func(n string) bool {
+		i := sort.SearchStrings(names, n)
+		return i < len(names) && names[i] == n
+	}
+	out := cs[:0:0]
+	dropped := 0
+	for _, c := range cs {
+		if !strings.HasSuffix(c.Func, "_locked") && (isMacro(c.Func) || cKeyword[c.Func] || likelyTrivial(c.Func, "") || reLockGetter.MatchString(c.Func)) {
+			dropped++
+			continue
+		}
+		out = append(out, c)
+	}
+	if out == nil {
+		out = []LockedCall{}
+	}
+	return out, dropped
+}
+
+// returnsLockedMax は、ロックを持ったまま返すかを読む呼び出し先の数の上限（1 つの関数あたり）。
+const returnsLockedMax = 24
+
+// returnsLocked は、関数の本体で `x = F(...)` と呼んでいる F のうち、ロックを持ったまま
+// x になる値を返すもの（`return buffer;` の時に buffer のロックを持っている）を、そのロックの
+// 種類と一緒に返す。呼び出し先は 1 段だけ読む（その中の呼び出し先のことは見ない）。
+// 読むのは、first（呼び出し先を見ずに追った結果）で、取っていないのに放しているロックの
+// 変数 x に入れている F だけ。
+func (e *Engine) returnsLocked(ctx context.Context, code []string, start, end int, t *lockTable, first *lkScan) map[string]string {
+	wanted := map[string]bool{}
+	for _, u := range first.w.unheld {
+		if _, expr, _ := strings.Cut(u.key, "\x00"); expr != "" {
+			wanted[expr] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	cands := map[string]bool{}
+	for i := start; i <= end && i <= len(code); i++ {
+		for _, m := range reAssignCall.FindAllStringSubmatch(code[i-1], -1) {
+			n := m[2]
+			if !wanted[m[1]] || cKeyword[n] || cands[n] {
+				continue
+			}
+			if _, ok := t.lookup(n); ok {
+				continue
+			}
+			cands[n] = true
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(cands))
+	for n := range cands {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if len(names) > returnsLockedMax {
+		names = names[:returnsLockedMax]
+	}
+	out := map[string]string{}
+	for _, n := range names {
+		if ctx.Err() != nil {
+			break
+		}
+		if class := e.calleeReturnsLocked(ctx, n, t); class != "" {
+			out[n] = class
+		}
+	}
+	return out
+}
+
+// reAssignCall は `x = F(`、`x = (T) F(` の x と F。
+var reAssignCall = regexp.MustCompile(`\b([A-Za-z_]\w*)\s*=\s*(?:\([^()]*\)\s*)?([A-Za-z_]\w*)\s*\(`)
+
+// calleeReturnsLocked は関数 name がロックを持ったまま戻り値を返すなら、そのロックの種類を
+// 返す（返さない・読めないなら空）。結果は Engine に覚えておく。
+func (e *Engine) calleeReturnsLocked(ctx context.Context, name string, t *lockTable) string {
+	if v, ok := e.retLocked.Load(name); ok {
+		return v.(string)
+	}
+	class := ""
+	if loc, err := e.ResolveFunc(ctx, name); err == nil && loc.File != "" {
+		abs := e.Abs(loc.File)
+		if lines, err := search.CachedLines(abs); err == nil {
+			for _, fr := range search.CachedFunctionRanges(abs) {
+				if fr.Table || fr.Start > loc.Line || loc.Line > fr.End {
+					continue
+				}
+				s := lockScan(search.CodeLines(lines), fr.Start, fr.End, t)
+				class = returnedLockClass(s)
+				break
+			}
+		}
+	}
+	if ctx.Err() == nil {
+		e.retLocked.Store(name, class)
+	}
+	return class
+}
+
+// returnedLockClass は、`return X;` の所で X のロックを持っている道があれば、その種類を返す。
+func returnedLockClass(s *lkScan) string {
+	for _, x := range s.w.exits {
+		if x.kind != "return" {
+			continue
+		}
+		ret := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(x.text, "return")), ";"))
+		if ret == "" || !reLkIdent.MatchString(ret) {
+			continue
+		}
+		for _, h := range x.states {
+			for _, k := range h {
+				class, expr, _ := strings.Cut(k, "\x00")
+				if expr == ret && !strings.HasPrefix(class, "~") {
+					return class
+				}
+			}
+		}
+	}
+	return ""
+}
+
+var reLkIdent = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 
 // lockScanCache は（ファイル, 関数の始まり）→ ロックを追った結果。callers --held で、
 // 同じ関数の中の呼び出しを何度も引くので使い回す。
@@ -256,7 +442,7 @@ type lockScanCache struct {
 	scans map[string]*lkScan
 }
 
-func (c *lockScanCache) heldAt(absFile string, line int) []string {
+func (c *lockScanCache) heldAt(ctx context.Context, e *Engine, absFile string, line int) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.files == nil {
@@ -284,14 +470,23 @@ func (c *lockScanCache) heldAt(absFile string, line int) []string {
 	key := fmt.Sprintf("%s:%d", absFile, fr.Start)
 	s, ok := c.scans[key]
 	if !ok {
-		s = lockScanNames(f.code, fr.Start, fr.End, c.t.withNames(c.names[absFile]))
+		t := c.t.withNames(c.names[absFile])
+		s = lockScanNames(f.code, fr.Start, fr.End, t)
+		if e != nil {
+			if rets := e.returnsLocked(ctx, f.code, fr.Start, fr.End, c.t, s); len(rets) > 0 {
+				s = lockScanNames(f.code, fr.Start, fr.End, t.withReturns(rets))
+			}
+		}
 		c.scans[key] = s
 	}
 	return s.heldAt(line)
 }
 
 // noteHeld は呼び出し元の木の各行（呼び出しの行）に、その行で持っているロックを付ける。
-func (e *Engine) noteHeld(ns []CallerNode) {
+// 上の段（呼び出し元の呼び出し元）が呼び出しの時に持っているロックは、その関数の中でも
+// 持っているので、HeldOuter として下の段へ運ぶ（全部の呼び出し元が持っていれば確か、
+// 一部だけなら末尾に ?）。
+func (e *Engine) noteHeld(ctx context.Context, ns []CallerNode) {
 	c := &lockScanCache{t: lockTableFor(e.Root)}
 	var walk func([]CallerNode)
 	walk = func(xs []CallerNode) {
@@ -299,13 +494,66 @@ func (e *Engine) noteHeld(ns []CallerNode) {
 			n := &xs[i]
 			if n.Func != "" && !n.Table {
 				abs := e.Abs(n.File)
-				n.Held = c.heldAt(abs, n.CallLine)
+				n.Held = c.heldAt(ctx, e, abs, n.CallLine)
 				for k := range n.MoreCalls {
-					n.MoreCalls[k].Held = c.heldAt(abs, n.MoreCalls[k].CallLine)
+					n.MoreCalls[k].Held = c.heldAt(ctx, e, abs, n.MoreCalls[k].CallLine)
 				}
 			}
 			walk(n.Callers)
+			if n.Func != "" && !n.Table {
+				n.HeldOuter = outerHeld(n.Callers)
+			}
 		}
 	}
 	walk(ns)
+}
+
+// outerHeld は呼び出し元の行（cs）がそれぞれ呼び出しの時に持っているロックを合わせる。
+// 全部の呼び出し元が持つロックはそのまま、一部だけが持つロックは末尾に ? を付ける。
+// それぞれ「ロック (by 呼び出し元)」の形。呼び出し元が無いか、関数でない行があれば
+// （表を通した呼び出しなど）、運べるかが分からないので、全部 ? にする。
+func outerHeld(cs []CallerNode) []string {
+	if len(cs) == 0 {
+		return nil
+	}
+	count := map[string]int{}
+	by := map[string][]string{}
+	funcs := 0
+	for _, c := range cs {
+		if c.Func == "" || c.Table {
+			continue
+		}
+		funcs++
+		seen := map[string]bool{}
+		for _, h := range append(append([]string{}, c.Held...), c.HeldOuter...) {
+			name := h
+			if i := strings.Index(name, " (by "); i >= 0 {
+				name = name[:i]
+			}
+			name = strings.TrimSuffix(name, "?")
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			count[name]++
+			by[name] = append(by[name], c.Func)
+		}
+	}
+	if len(count) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(count))
+	for n := range count {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []string
+	for _, n := range names {
+		s := n
+		if count[n] < len(cs) || funcs < len(cs) {
+			s += "?"
+		}
+		out = append(out, s+" (by "+strings.Join(dedupe(by[n]), ", ")+")")
+	}
+	return out
 }

@@ -54,7 +54,10 @@ type CallerNode struct {
 	When []string `json:"when,omitempty"`
 	// Held は --held のときの、呼び出しの行で持っているロック（locks.go。末尾の ? は一部の道でだけ）
 	Held []string `json:"held,omitempty"`
-	Text string   `json:"text,omitempty"` // 呼び出し行のソース
+	// HeldOuter は --held のときの、呼び出し元の関数を呼んでいる側（上の段）が持っている
+	// ロック（「ロック (by 関数)」。一部の呼び出し元だけなら ?）。上の段を辿ったときだけ
+	HeldOuter []string `json:"held_outer,omitempty"`
+	Text      string   `json:"text,omitempty"` // 呼び出し行のソース
 	// WrittenBy は、呼び出し元の関数が関数形のマクロで書かれていること（`SYSCALL_DEFINE3(read,
 	// ...) {`）。Func はマクロの名前で、これはマクロの最初の引数。その関数は名前を貼り合わせて
 	// 作られるので、上の呼び出し元は名前では探せない
@@ -501,7 +504,7 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 	}
 	e.noteCallers(ctx, top)
 	if o.Held {
-		e.noteHeld(top)
+		e.noteHeld(ctx, top)
 		res.Held = true
 	}
 	res.Locked = strings.HasSuffix(name, "_locked")
@@ -562,6 +565,20 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 			scopeNote += "; " + strconv.Itoa(scopeCut) + " call(s) written with another scope were left out"
 		}
 		res.Hint = joinWhy(scopeNote, res.Hint)
+	}
+	if o.Held && depth == 1 {
+		for _, n := range top {
+			if n.Func != "" && !n.Table && len(n.Held) == 0 {
+				// 上の段の呼び出し元が持っているロックは、上の段を辿ったときだけ運ぶ
+				h := "a caller with no lock seen may still run under a lock its own callers hold: --depth 2 carries those down"
+				if res.Hint == "" {
+					res.Hint = h
+				} else {
+					res.Hint = joinWhy(res.Hint, h)
+				}
+				break
+			}
+		}
 	}
 	if len(res.Callers) == 0 && res.Hint == "" {
 		res.Hint = e.unknownSymbol(ctx, name)
