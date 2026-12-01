@@ -86,6 +86,10 @@ type ImpactResult struct {
 	Truncated     bool           `json:"truncated,omitempty"`
 	// Struct は --type で絞った struct
 	Struct string `json:"struct,omitempty"`
+	// Untyped は --type のとき、受け手の型を辿れずに辿らなかった使用の数（その struct の
+	// メンバーかもしれない）。UntypedAt はその場所（上限まで）
+	Untyped   int      `json:"untyped,omitempty"`
+	UntypedAt []string `json:"untyped_at,omitempty"`
 	// Dropped は名前は合うが、別のファイルにある同名の定義（static）に届く呼び出しとして外した数
 	Dropped int `json:"dropped,omitempty"`
 	// CompiledOut はビルドの設定で切れているとして落とした行の数（only-built）
@@ -192,8 +196,15 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 			res.Struct = owner
 			kept := sites[:0:0]
 			for _, s := range sites {
-				if ow, isMember := e.memberOwnerAt(s.File, s.CallLine, s.Text, word); isMember && ow == owner {
+				switch e.refOfType(s.File, s.CallLine, s.Text, word, owner, useAny) {
+				case typeMatch:
 					kept = append(kept, s)
+				case typeUnsure:
+					// 型が分からない使用は辿らないが、数えて場所を出す（黙って落とさない）
+					res.Untyped++
+					if len(res.UntypedAt) < 30 {
+						res.UntypedAt = append(res.UntypedAt, e.Rel(s.File)+":"+strconv.Itoa(s.CallLine)+"  "+strings.TrimSpace(s.Text))
+					}
 				}
 			}
 			sites = kept

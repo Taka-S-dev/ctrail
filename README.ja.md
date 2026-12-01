@@ -67,7 +67,7 @@ ctrail impact hand_state
 | `def NAME...` | 名前の定義の場所（gtags → ctags → rg）。関数の定義が先。`--at FILE:LINE` でその行での意味、`--info` でシグネチャとコメント |
 | `sym PATTERN` | 名前が正規表現に合うシンボル（`^` と `$` で端を固定できる） |
 | `search PATTERN` | テキスト検索（SJIS / EUC-JP も読む）。ヒットごとに囲む関数と `#if` を付ける。`--group func\|file\|dir` は全部のヒットを関数・ファイル・ディレクトリごとに数え、`--files` はファイルと数だけを並べる |
-| `refs NAME` | 呼び出しに限らない全部の使用。メンバーとしての使用か変数としての使用かの印付き。`--assign` で書き込みだけ、`--read` で読みだけ、`--group value,func` で数える、`--type T` で 1 つの struct のメンバーだけ、`--receiver EXPR` で 1 つの受け手を通す使用だけ（`MyProc->x`）、`--global` で変数だけ |
+| `refs NAME` | 呼び出しに限らない全部の使用。メンバーとしての使用か変数としての使用かの印付き。`--assign` で書き込みだけ（`WRITE_ONCE`、`atomic_set`、`memcpy` や、引数へ書き込むマクロ・短い関数を通した書き込みも含む。本体を読まない関数へアドレスを渡す行は「書くかもしれない」として別に出す）、`--read` で読みだけ、`--group value,func` で数える、`--type T` で 1 つの struct のメンバーだけ、`--receiver EXPR` で 1 つの受け手を通す使用だけ（`MyProc->x`）、`--global` で変数だけ |
 | `callers NAME` | 誰が呼んでいるか。上へ辿る（`--depth`）。関数ポインタの表とラッパーマクロも通す。`--arg N` で各呼び出しが渡す引数、`--held` で各呼び出しの所で持っているロック。関数ポインタの変数（フック）なら、それを通して呼んでいる所。yacc の文法のアクションの中の呼び出しも数える（行には規則の名前が出る）。同じ名前の構造体のタグ、名前を使うだけの `#define` の本体、登録を外す呼び出し（unregister）は、呼び出しにも登録にも数えない。`static` は、それを `#include` する `.c` や、それが `#include` する `.c` からも呼べるとみる |
 | `callees NAME\|FILE:LINE[-END]` | 何を呼んでいるか（行の範囲も可）。それぞれの定義と、その確かさ。関数ポインタを通す呼び出しには、届きうる関数を付ける |
 | `targets MEMBER\|FILE:LINE` | 関数ポインタのメンバーか変数を通る呼び出しが、どの関数に届きうるか |
@@ -83,7 +83,7 @@ ctrail impact hand_state
 | `logsite "TEXT"` | 貼り付けたログの行・エラーの文・書式の文字列から、それを出すソースの行へ。合う順に |
 | `stack [TEXT]` | 貼り付けたバックトレース（gdb、サニタイザー、Valgrind、カーネルの oops、WinDbg / Visual Studio、addr2line、名前の並び。TEXT が無ければ標準入力）の各フレームを定義に当て、外側のフレームが内側を呼んでいるかを確かめる。直接、ラッパーのマクロ、関数ポインタ、スタックに無い関数を挟んで（インライン化されたもの）のどれかを示し、つながらなかった段を最後にまとめる |
 | `ifdef FILE:LINE` | 行を囲む `#if`。ビルドの設定があれば、それぞれが有効か無効か決まらないか |
-| `states VAR` | 状態変数の遷移表（`--type T` で 1 つの struct のメンバーだけ） |
+| `states VAR` | 状態変数の遷移表。`WRITE_ONCE` や引数へ代入するマクロを通した遷移も含む（`--type T` で 1 つの struct のメンバーだけ） |
 | `members TYPE` | struct・union のメンバーを書かれた順に（typedef は辿る）。`#if`、ビット幅、配列の大きさ付き。`--layout` で各メンバーの位置と大きさの見積もり（`--abi lp64\|ilp32\|llp64`） |
 | `typeof FILE:LINE EXPR` | その行での `s->method` など（変数かメンバーの並び）の struct の型 |
 | `macro NAME...` | `#define` の整数の値と、途中で使ったマクロ。関数形式のマクロは引数と本体を出す |

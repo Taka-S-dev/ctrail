@@ -58,18 +58,22 @@ func (e *Engine) memberOwnerWith(absFile string, line int, head, text, member st
 type useMode int
 
 const (
-	useAny   useMode = iota // すべての出現
-	useWrite                // 書き込んでいる出現（--assign）
-	useRead                 // 読んでいる出現（--read。読み書きとアドレスを含む）
+	useAny      useMode = iota // すべての出現
+	useWrite                   // 書き込んでいる出現（--assign）
+	useRead                    // 読んでいる出現（--read。読み書きとアドレスを含む）
+	useMayWrite                // 書くかもしれない出現（--assign の別の組。アドレスを関数へ渡す、など）
 )
 
 // usePositions は text の中で、mode の出現の語の先頭の位置を返す（useAny なら nil）。
-func usePositions(text, word string, mode useMode) []int {
+// w は引数へ書き込む呼び出しの判定（nil なら組み込みの表だけ）。
+func usePositions(text, word string, mode useMode, w *search.Writers) []int {
 	switch mode {
 	case useWrite:
-		return search.WrittenAt(text, word)
+		return search.WrittenAt(text, word, w)
 	case useRead:
-		return search.ReadAt(text, word)
+		return search.ReadAt(text, word, w)
+	case useMayWrite:
+		return search.MayWriteAt(text, word, w)
 	}
 	return nil
 }
@@ -77,9 +81,9 @@ func usePositions(text, word string, mode useMode) []int {
 // memberPositions は usePositions の、useAny なら語のすべての出現を返す形。
 // 型で絞るときは、読み書きを問わず出現ごとに受け手を解く（`a->state + b->state` の
 // 2 つ目を見落とさない）。
-func memberPositions(text, word string, mode useMode) []int {
+func memberPositions(text, word string, mode useMode, w *search.Writers) []int {
 	if mode != useAny {
-		return usePositions(text, word, mode)
+		return usePositions(text, word, mode, w)
 	}
 	var pos []int
 	for i := 0; ; {
@@ -103,8 +107,12 @@ func memberPositions(text, word string, mode useMode) []int {
 // 書き込みの出現が見つからない行（複数行にまたがる式）は ok が false。
 // mode が useRead なら、読んでいる出現で同じことをする（`skb->len = len` の右は読み出し）。
 // useAny なら、すべての出現で同じことをする。
+// メンバーの名前をそのまま渡している出現（`offsetof(struct T, member)`、メンバーとしてだけ
+// 定義されている名前をマクロに渡す `ATTR(x, member)`）もメンバーの使用に数える。offsetof なら
+// 型は T、マクロなら型は分からない（空）。
 func (e *Engine) writtenOwners(absFile string, line int, text, member string, mode useMode) (owners []string, members int, ok bool) {
-	pos := memberPositions(text, member, mode)
+	w := search.WritersFor(e.Root)
+	pos := memberPositions(text, member, mode, w)
 	if len(pos) == 0 {
 		return nil, 0, false
 	}
@@ -112,6 +120,15 @@ func (e *Engine) writtenOwners(absFile string, line int, text, member string, mo
 	for _, p := range pos {
 		before := strings.TrimRight(text[:p], " \t")
 		if !strings.HasSuffix(before, "->") && !strings.HasSuffix(before, ".") {
+			if typ, isArg := w.MemberNameArg(text, p, member); isArg {
+				members++
+				if typ != "" {
+					if ow, _, found := search.StructMembers(e.Root, typ); found {
+						typ = ow
+					}
+				}
+				owners = append(owners, typ)
+			}
 			continue // 裸の名前（ローカル・グローバル）への書き込み
 		}
 		members++
@@ -124,19 +141,18 @@ func (e *Engine) writtenOwners(absFile string, line int, text, member string, mo
 
 // filterRefsByType は refs のうち、型 owner の member への参照だけを残す。
 // assign なら、書き込まれている出現が owner のメンバーである行だけを残す。
-// 第2戻り値は型を辿れずに外した数。
-func (e *Engine) filterRefsByType(refs []search.Reference, member, owner string, mode useMode) ([]search.Reference, int) {
-	out := refs[:0:0]
-	unsure := 0
+// 第2戻り値は型を辿れずに外した行（型は分からないが、owner のメンバーかもしれない）。
+func (e *Engine) filterRefsByType(refs []search.Reference, member, owner string, mode useMode) (kept, unsure []search.Reference) {
+	kept = refs[:0:0]
 	for _, r := range refs {
 		switch e.refOfType(r.File, r.Line, r.Text, member, owner, mode) {
 		case typeMatch:
-			out = append(out, r)
+			kept = append(kept, r)
 		case typeUnsure:
-			unsure++
+			unsure = append(unsure, r)
 		}
 	}
-	return out, unsure
+	return kept, unsure
 }
 
 const (
@@ -193,11 +209,12 @@ type nameUses struct {
 	memberDef map[string]bool // メンバーとして宣言している行（"file:line"）
 	re        *regexp.Regexp
 	code      map[string][]string
+	w         *search.Writers
 }
 
 func (e *Engine) newNameUses(word string) *nameUses {
 	u := &nameUses{word: word, memberDef: map[string]bool{}, code: map[string][]string{},
-		re: regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)}
+		re: regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`), w: search.WritersFor(e.Root)}
 	hits, _ := search.CtagsFindDefinitions(word, e.Root)
 	member, other := false, false
 	for _, h := range hits {
@@ -232,7 +249,7 @@ func (u *nameUses) at(absFile string, line int, text string, mode useMode) (memb
 	if line >= 1 && line <= len(cl) {
 		text = cl[line-1]
 	}
-	pos := usePositions(text, u.word, mode)
+	pos := usePositions(text, u.word, mode, u.w)
 	if len(pos) == 0 {
 		for _, l := range u.re.FindAllStringIndex(text, -1) {
 			pos = append(pos, l[0])

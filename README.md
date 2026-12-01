@@ -66,7 +66,7 @@ ctrail impact hand_state
 | `def NAME...` | where each name is defined (gtags → ctags → rg), functions first; `--at FILE:LINE` for what the name means there, `--info` for signature and comment |
 | `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
 | `search PATTERN` | text search (SJIS / EUC-JP decoded), each hit with its enclosing function and `#if` blocks; `--group func\|file\|dir` counts every hit per function, file or directory instead, `--files` lists only the files with counts |
-| `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes, `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
+| `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes (also through `WRITE_ONCE`, `atomic_set`, `memcpy` and macros or short functions that write their argument; an address passed to a function whose body is not read is listed apart as "may write"), `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
 | `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes, `--held` the locks held at each call. For a function-pointer variable (a hook), the calls made through it. Calls in yacc grammar actions count (the row names the rule); a struct tag of the same name, a `#define` body that only mentions it and an unregister call are not taken as calls or registrations; a `static` is reachable from a `.c` file that `#include`s it or that it `#include`s |
 | `callees NAME\|FILE:LINE[-END]` | what it calls (or a range of lines calls), each with its definition and how sure that is; calls through function pointers come with the functions they can reach |
 | `targets MEMBER\|FILE:LINE` | which functions a call through a function-pointer member or variable can reach |
@@ -82,7 +82,7 @@ ctrail impact hand_state
 | `logsite "TEXT"` | from a pasted log line, error message or format string to the source lines that print it, best first |
 | `stack [TEXT]` | from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg / Visual Studio, addr2line, or plain names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next: directly, through a wrapper macro, a function pointer, or a function missing from the stack (probably inlined); the links it cannot connect are listed at the end |
 | `ifdef FILE:LINE` | the `#if` blocks around a line; with a build profile, whether each one is on, off or not decided |
-| `states VAR` | a state variable as a transition table (`--type T` for one struct's member) |
+| `states VAR` | a state variable as a transition table, including states set through `WRITE_ONCE` or a macro that assigns its argument (`--type T` for one struct's member) |
 | `members TYPE` | the members of a struct or union in declaration order, typedefs followed, with their `#if`, bit widths and array sizes; `--layout` estimates each member's offset and size (`--abi lp64\|ilp32\|llp64`) |
 | `typeof FILE:LINE EXPR` | the struct type of `s->method` (or any variable or member chain) at a line |
 | `macro NAME...` | the integer value of `#define`s, with the macros it went through; a function-like macro shows its parameters and body |

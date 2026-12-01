@@ -60,6 +60,12 @@ func ScanStateTransitions(files []string, varName string) []StateTransition {
 	return scanStateFiles(files, varName, nil)
 }
 
+// ScanStateTransitionsWith は ScanStateTransitions に、引数へ書き込む呼び出しの判定（w）を
+// 足したもの。WRITE_ONCE(s->state, ST_X) や atomic_set(&s->state, ST_X) も遷移にする。
+func ScanStateTransitionsWith(files []string, varName string, w *Writers) []StateTransition {
+	return scanStateFilesW(files, varName, nil, nil, w)
+}
+
 // scanStateFiles は helpers も含めてファイル群を走査する。
 // 参照検索で絞ったファイルでも大半は「読むだけ」なので、代入も呼び出しも
 // 無いファイルは行ごとの精密走査に入る前に安価な判定で捨てる。ツリー全体を
@@ -72,6 +78,10 @@ func scanStateFiles(files []string, varName string, helpers []helperSpec) []Stat
 // 既定は大文字始まりだけだが、コールバック欄に入るのは `psk_use_session_cb` の
 // ような小文字の関数名なので、それを通すために呼び出し側が判定を足せる。
 func scanStateFilesWith(files []string, varName string, helpers []helperSpec, alsoConst func(string) bool) []StateTransition {
+	return scanStateFilesW(files, varName, helpers, alsoConst, nil)
+}
+
+func scanStateFilesW(files []string, varName string, helpers []helperSpec, alsoConst func(string) bool, w *Writers) []StateTransition {
 	quick := quickRejectRe(varName, helpers)
 	code := codeOnlyCache{}
 	var out []StateTransition
@@ -83,7 +93,7 @@ func scanStateFilesWith(files []string, varName string, helpers []helperSpec, al
 		if !anyLineMatches(lines, quick) {
 			continue
 		}
-		trs := scanStateLinesWith(lines, varName, helpers, alsoConst)
+		trs := scanStateLinesW(lines, varName, helpers, alsoConst, w)
 		if len(trs) == 0 {
 			continue
 		}
@@ -119,7 +129,8 @@ func scanStateFilesWith(files []string, varName string, helpers []helperSpec, al
 // quickRejectRe は「代入かヘルパ呼び出しがありうる行」にだけ当たる粗い正規表現。
 // コメント内の記述にも当たるが、ここは足切り専用で、判定はこの後の精密走査が行う。
 func quickRejectRe(varName string, helpers []helperSpec) *regexp.Regexp {
-	alts := []string{`\b` + regexp.QuoteMeta(varName) + `\b\s*=[^=]`}
+	// 2 つ目は呼び出しの引数として渡している形（WRITE_ONCE(s->st, X)、atomic_set(&s->st, X)）
+	alts := []string{`\b` + regexp.QuoteMeta(varName) + `\b\s*=[^=]`, `\b` + regexp.QuoteMeta(varName) + `\b[\s)]*,`}
 	for _, h := range helpers {
 		alts = append(alts, `\b`+regexp.QuoteMeta(h.name)+`\s*\(`)
 	}
@@ -290,6 +301,12 @@ func scanStateLines(lines []string, varName string) []StateTransition {
 // 通るので、case/if の遷移元文脈がそのまま付く。定数以外を渡している
 // 呼び出し（変数・関数定義や宣言の仮引数）は遷移にしない。
 func scanStateLinesWith(lines []string, varName string, helpers []helperSpec, alsoConst func(string) bool) []StateTransition {
+	return scanStateLinesW(lines, varName, helpers, alsoConst, nil)
+}
+
+// scanStateLinesW は scanStateLinesWith に、引数へ書き込む呼び出しの判定（w。nil なら組み込みの
+// 表だけ）を足したもの。値を渡して書き込む呼び出し（WRITE_ONCE(s->st, X)）は代入と同じに扱う。
+func scanStateLinesW(lines []string, varName string, helpers []helperSpec, alsoConst func(string) bool, w *Writers) []StateTransition {
 	isConst := func(t string) bool {
 		return reStateConst.MatchString(t) || (alsoConst != nil && alsoConst(t))
 	}
@@ -482,6 +499,14 @@ func scanStateLinesWith(lines []string, varName string, helpers []helperSpec, al
 		for _, m := range reAssign.FindAllStringIndex(line, -1) {
 			evs = append(evs, stateEvent{pos: m[0], end: m[1], kind: "assign"})
 		}
+		if strings.Contains(line, "(") {
+			for _, m := range reVar.FindAllStringIndex(line, -1) {
+				cw, ok := w.CallWriteAt(line, m[1]-len(varName), varName)
+				if ok && cw.Sure && cw.Value >= 0 && cw.Callee != "" {
+					evs = append(evs, stateEvent{pos: cw.Open, end: cw.Open, kind: "setcall", label: cw.Callee, helper: cw.Value})
+				}
+			}
+		}
 		for hi, reCall := range reCalls {
 			for _, m := range reCall.FindAllStringIndex(line, -1) {
 				evs = append(evs, stateEvent{pos: m[0], end: m[1] - 1, kind: "call", helper: hi})
@@ -659,6 +684,13 @@ func scanStateLinesWith(lines []string, varName string, helpers []helperSpec, al
 				record(i+1, func(tr *StateTransition) { classifyRHS(rhs, tr) })
 				if endLine > i {
 					skipLine, skipCol = endLine, 0
+				}
+			case "setcall":
+				args, li, ci := readCond(i, e.end)
+				val, via := nthArg(args, e.helper), e.label
+				record(i+1, func(tr *StateTransition) { classifyRHS(val, tr); tr.Via = via })
+				if li > i || ci > e.pos {
+					skipLine, skipCol = li, ci
 				}
 			case "call":
 				h := helpers[e.helper]

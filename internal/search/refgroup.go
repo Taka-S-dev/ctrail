@@ -171,8 +171,13 @@ func groupKeyFunc(by, word, root string) func(CallSite) string {
 		return func(s CallSite) string { return relToRoot(root, s.File) }
 	default: // "value"
 		re := assignedValueRe(word)
+		w := WritersFor(root)
 		return func(s CallSite) string {
 			if v := assignedValue(re, s.Text); v != "" {
+				return v
+			}
+			// WRITE_ONCE(x, v) / atomic_set(&x, v) は値の引数
+			if v := callWriteValue(w, s.Text, word); v != "" {
 				return v
 			}
 			return "(value not readable)"
@@ -211,4 +216,18 @@ func assignedValue(re *regexp.Regexp, text string) string {
 		return op + " " + rhs
 	}
 	return rhs
+}
+
+// callWriteValue は text の中で word へ書き込む呼び出しが渡している値（WRITE_ONCE(x, v) の v）を
+// 返す（無ければ ""）。
+func callWriteValue(w *Writers, text, word string) string {
+	for _, cw := range w.CallWritesIn(text, word) {
+		if !cw.Sure || cw.Value < 0 {
+			continue
+		}
+		if args := callArgs(text, cw.Open); cw.Value < len(args) && args[cw.Value] != "" {
+			return args[cw.Value]
+		}
+	}
+	return ""
 }

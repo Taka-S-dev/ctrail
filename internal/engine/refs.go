@@ -50,6 +50,9 @@ type Ref struct {
 	// Access は --read のときの、この行での名前の使われ方（"read" / "write" / "addr" の
 	// カンマ区切り。`x++` は "read,write"）
 	Access string `json:"access,omitempty"`
+	// Via は呼び出しを通して書き込んでいる（書くかもしれない）ときの、呼んでいる名前
+	// （WRITE_ONCE、ItemPointerSet）
+	Via string `json:"via,omitempty"`
 }
 
 type RefResult struct {
@@ -58,6 +61,12 @@ type RefResult struct {
 	// Struct は --type で絞った struct、Unsure は受け手の型を辿れずに外した数
 	Struct string `json:"struct,omitempty"`
 	Unsure int    `json:"unsure,omitempty"`
+	// Maybe は型を辿れずに外した行（Unsure 件のうち、上限まで）。struct のメンバーかもしれない
+	Maybe []Ref `json:"maybe,omitempty"`
+	// MayWrite は --assign のときの、書き込みとは言えないが書くかもしれない行（アドレスを本体の
+	// 分からない関数へ渡す、メンバーの名前を offsetof やマクロへ渡す）。MayWriteTotal はその数
+	MayWrite      []Ref `json:"may_write,omitempty"`
+	MayWriteTotal int   `json:"may_write_total,omitempty"`
 	// Receiver は --receiver で絞った受け手の式
 	Receiver string `json:"receiver,omitempty"`
 	// Total は上限で切る前の件数（分かったときだけ。打ち切っていなければ len(Refs)）
@@ -81,6 +90,11 @@ type RefGroupResult struct {
 	Groups    []search.RefGroup `json:"groups"`
 	Total     int               `json:"total"`
 	Truncated bool              `json:"truncated,omitempty"`
+	// Unsure は --type で受け手の型を辿れずに数えなかった行の数
+	Unsure int `json:"unsure,omitempty"`
+	// MayWrite は書き込みに絞ったときに数えなかった、書くかもしれない行の数
+	// （アドレスを本体の分からない関数へ渡す、など。refs --assign が一覧で出す）
+	MayWrite int `json:"may_write,omitempty"`
 }
 
 // References は語が使われている所（呼び出しに限らない）。構造体のメンバー・
@@ -128,38 +142,63 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 		fetch = refFilteredFetch
 	}
 	total := -1
+	var may *search.MayWrites
+	if o.Assign {
+		may = &search.MayWrites{}
+	}
 	// 索引はルートで引き、範囲で絞る。範囲をルートとして渡すと、その下には索引が
 	// 無いので ripgrep に落ちていた（linux の `refs module_init --dir drivers`）
 	refs, truncated, engine, err := search.FindReferencesIn(ctx, search.RefQuery{
-		Word: o.Word, Root: e.Root, Scope: dir, Limit: fetch, AssignOnly: o.Assign, ReadOnly: o.Read, Filter: o.Filter, Total: &total})
+		Word: o.Word, Root: e.Root, Scope: dir, Limit: fetch, AssignOnly: o.Assign, ReadOnly: o.Read, Filter: o.Filter, Total: &total, MayWrite: may})
 	if err != nil {
 		return res, err
 	}
 	uses := e.newNameUses(o.Word)
+	var mayRefs []search.Reference
+	if may != nil {
+		for _, s := range may.Sites {
+			mayRefs = append(mayRefs, search.Reference{File: s.File, Line: s.CallLine, Text: s.Text, Func: s.Func})
+		}
+		res.MayWriteTotal = may.Total
+	}
+	var unsure []search.Reference
 	if owner != "" || o.Global || o.Receiver != "" || onlyBuilt {
-		if o.Receiver != "" {
-			refs = e.keepReceiver(refs, o.Word, newReceiverMatcher(o.Receiver))
-			res.Receiver = o.Receiver
-		}
-		switch {
-		case owner != "":
-			var unsure int
-			refs, unsure = e.filterRefsByType(refs, o.Word, owner, mode)
-			res.Struct, res.Unsure = owner, unsure
-		case o.Global:
-			refs = e.keepVariable(refs, uses, mode)
-			res.Global = true
-		}
-		if onlyBuilt {
-			kept := refs[:0:0]
-			for _, r := range refs {
-				if e.compiledOut(ctx, r.File, r.Line) {
-					res.CompiledOut++
-					continue
-				}
-				kept = append(kept, r)
+		// 書くかもしれない行も、書き込みの行と同じ絞り方をする（出現は書くかもしれない側で見る）
+		narrow := func(refs []search.Reference, mode useMode) []search.Reference {
+			if o.Receiver != "" {
+				refs = e.keepReceiver(refs, o.Word, newReceiverMatcher(o.Receiver))
 			}
-			refs = kept
+			switch {
+			case owner != "":
+				var u []search.Reference
+				refs, u = e.filterRefsByType(refs, o.Word, owner, mode)
+				unsure = append(unsure, u...)
+			case o.Global:
+				refs = e.keepVariable(refs, uses, mode)
+			}
+			if onlyBuilt {
+				kept := refs[:0:0]
+				for _, r := range refs {
+					if e.compiledOut(ctx, r.File, r.Line) {
+						res.CompiledOut++
+						continue
+					}
+					kept = append(kept, r)
+				}
+				refs = kept
+			}
+			return refs
+		}
+		refs = narrow(refs, mode)
+		if may != nil {
+			mayRefs = narrow(mayRefs, useMayWrite)
+			if !may.Truncated() {
+				res.MayWriteTotal = len(mayRefs)
+			}
+		}
+		res.Receiver, res.Global = o.Receiver, o.Global
+		if owner != "" {
+			res.Struct, res.Unsure = owner, len(unsure)
 		}
 		// 取ってきた分を全部見てから絞ったので、打ち切っていなければ件数は正確
 		total = -1
@@ -170,14 +209,47 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 			refs, truncated = refs[:limit], true
 		}
 	}
-	for _, r := range refs {
-		res.Refs = append(res.Refs, Ref{File: e.Rel(r.File), Line: r.Line, Text: strings.TrimSpace(r.Text), Func: r.Func})
+	toRefs := func(rs []search.Reference, n int) []Ref {
+		out := []Ref{}
+		for i, r := range rs {
+			if i == n {
+				break
+			}
+			out = append(out, Ref{File: e.Rel(r.File), Line: r.Line, Text: strings.TrimSpace(r.Text), Func: r.Func})
+		}
+		return out
 	}
+	res.Refs = toRefs(refs, len(refs))
 	e.noteRefs(ctx, res.Refs)
 	e.noteUses(ctx, res.Refs, uses, mode)
 	if o.Read {
 		res.Read = true
 		e.noteAccess(res.Refs, o.Word, owner != "" || o.Receiver != "", o.Global)
+		// 索引の絞り込みは、アドレスを関数へ渡す行を定義を読まずに残す。読んでみて書き込む
+		// だけ（ItemPointerSet(&t->t_self, ...)）だった行はここで落とす
+		kept := res.Refs[:0]
+		for _, r := range res.Refs {
+			if r.Access == "write" {
+				if total > 0 {
+					total--
+				}
+				continue
+			}
+			kept = append(kept, r)
+		}
+		res.Refs = kept
+	}
+	if o.Assign {
+		e.noteVia(res.Refs, o.Word, false)
+		if len(mayRefs) > 0 {
+			res.MayWrite = toRefs(mayRefs, limit)
+			e.noteRefs(ctx, res.MayWrite)
+			e.noteVia(res.MayWrite, o.Word, true)
+		}
+	}
+	if len(unsure) > 0 {
+		res.Maybe = toRefs(unsure, limit)
+		e.noteRefs(ctx, res.Maybe)
 	}
 	res.Engine = engine
 	res.Truncated = truncated
@@ -230,13 +302,28 @@ func (e *Engine) noteAccess(refs []Ref, word string, member, variable bool) {
 	for i := range refs {
 		text := e.codeLine(e.Abs(refs[i].File), refs[i].Line, refs[i].Text)
 		var picked []search.Access
-		for _, a := range search.Accesses(text, word) {
+		for _, a := range search.Accesses(text, word, search.WritersFor(e.Root)) {
 			if (member && !a.Member) || (variable && a.Member) {
 				continue
 			}
 			picked = append(picked, a)
 		}
 		refs[i].Access = search.AccessLabel(picked)
+	}
+}
+
+// noteVia は行ごとに、呼び出しを通して書き込んでいる（may なら書くかもしれない）ときの
+// 呼んでいる名前を付ける（WRITE_ONCE、ItemPointerSet）。
+func (e *Engine) noteVia(refs []Ref, word string, may bool) {
+	w := search.WritersFor(e.Root)
+	for i := range refs {
+		text := e.codeLine(e.Abs(refs[i].File), refs[i].Line, refs[i].Text)
+		for _, cw := range w.CallWritesIn(text, word) {
+			if (may && cw.May) || (!may && cw.Sure) {
+				refs[i].Via = cw.Callee
+				break
+			}
+		}
 	}
 }
 
@@ -289,34 +376,53 @@ func (e *Engine) GroupReferences(ctx context.Context, o RefOptions) (RefGroupRes
 	if levels[0] == "value" {
 		mode = useWrite
 	}
-	var keep func(search.CallSite) bool
 	if o.Receiver != "" && o.Global {
 		return res, errors.New(errReceiverGlobal)
 	}
+	owner := ""
 	if o.Type != "" {
-		owner := o.Type
+		owner = o.Type
 		if ow, _, ok := search.StructMembers(e.Root, o.Type); ok {
 			owner = ow
 		}
 		res.Struct = owner
-		keep = func(s search.CallSite) bool {
-			return e.refOfType(s.File, s.CallLine, s.Text, o.Word, owner, mode) == typeMatch
-		}
-	} else if o.Global {
-		uses := e.newNameUses(o.Word)
-		res.Global = true
-		keep = func(s search.CallSite) bool {
-			_, v := uses.at(s.File, s.CallLine, s.Text, mode)
-			return v
-		}
 	}
+	var uses *nameUses
+	if o.Global {
+		uses = e.newNameUses(o.Word)
+		res.Global = true
+	}
+	var m receiverMatcher
 	if o.Receiver != "" {
-		m := newReceiverMatcher(o.Receiver)
+		m = newReceiverMatcher(o.Receiver)
 		res.Receiver = o.Receiver
-		inner := keep
-		keep = func(s search.CallSite) bool {
-			if inner != nil && !inner(s) {
-				return false
+	}
+	unsure := 0
+	// keepFor は mode の出現で絞る判定を組む（書き込みの行と、書くかもしれない行で出現が違う）
+	keepFor := func(mode useMode, countUnsure bool) func(search.CallSite) bool {
+		if owner == "" && uses == nil && o.Receiver == "" {
+			return nil
+		}
+		return func(s search.CallSite) bool {
+			switch {
+			case owner != "":
+				switch e.refOfType(s.File, s.CallLine, s.Text, o.Word, owner, mode) {
+				case typeMatch:
+				case typeUnsure:
+					if countUnsure {
+						unsure++
+					}
+					return false
+				default:
+					return false
+				}
+			case uses != nil:
+				if _, v := uses.at(s.File, s.CallLine, s.Text, mode); !v {
+					return false
+				}
+			}
+			if o.Receiver == "" {
+				return true
 			}
 			for _, r := range receiversOf(e.codeLine(s.File, s.CallLine, s.Text), o.Word) {
 				if m.match(r) {
@@ -326,9 +432,14 @@ func (e *Engine) GroupReferences(ctx context.Context, o RefOptions) (RefGroupRes
 			return false
 		}
 	}
+	var may *search.MayWrites
+	if o.Assign || levels[0] == "value" {
+		may = &search.MayWrites{}
+	}
 	groups, total, truncated, err := search.GroupRefSites(ctx, search.RefQuery{
 		// 範囲は Scope で絞り、パスは root からの相対で返す
-		Word: o.Word, Root: e.Root, Scope: dir, Filter: o.Filter, AssignOnly: o.Assign, ReadOnly: o.Read, Keep: keep,
+		Word: o.Word, Root: e.Root, Scope: dir, Filter: o.Filter, AssignOnly: o.Assign, ReadOnly: o.Read, Keep: keepFor(mode, true),
+		MayWrite: may,
 	}, levels, sample)
 	if err != nil {
 		return res, err
@@ -337,6 +448,18 @@ func (e *Engine) GroupReferences(ctx context.Context, o RefOptions) (RefGroupRes
 		groups = []search.RefGroup{}
 	}
 	res.Group, res.Groups, res.Total, res.Truncated = levels, groups, total, truncated
+	res.Unsure = unsure
+	if may != nil {
+		res.MayWrite = may.Total
+		if keep := keepFor(useMayWrite, false); keep != nil && !may.Truncated() {
+			res.MayWrite = 0
+			for _, s := range may.Sites {
+				if keep(s) {
+					res.MayWrite++
+				}
+			}
+		}
+	}
 	res.Read = o.Read
 	return res, nil
 }
@@ -436,7 +559,7 @@ func (e *Engine) StatesOf(ctx context.Context, varName, typ, dir, glob string) (
 			return isMember && ow == owner
 		}
 	}
-	sm := search.AnalyzeStateMachine(ctx, files, varName, scope, glob, keep)
+	sm := search.AnalyzeStateMachineWith(ctx, files, varName, scope, glob, search.WritersFor(e.Root), keep)
 	noteTransitions(sm.Transitions, varName)
 	with := map[string]bool{}
 	for _, tr := range sm.Transitions {

@@ -338,14 +338,50 @@ func Search(r engine.SearchResult) string {
 
 func References(r engine.RefResult) string {
 	var b buf
-	unsure := func() {
+	row := func(x engine.Ref) {
+		fn := ""
+		if x.Func != "" {
+			fn = " [" + x.Func + "]"
+		}
+		as := ""
+		if x.As != "" {
+			as = "  [as " + strings.ReplaceAll(x.As, ",", " and ") + "]"
+		}
+		if x.Access != "" && x.Access != "read" {
+			// 読むだけの行には付けない。書きもする行（x++）とアドレスを取る行（&x）だけ
+			as += "  [" + strings.ReplaceAll(strings.Replace(x.Access, "addr", "address taken", 1), ",", " and ") + "]"
+		}
+		if x.Via != "" {
+			as += "  [via " + x.Via + "]"
+		}
+		b.line("  %s%s  %s%s%s%s", loc(x.File, x.Line), fn, clip(x.Text, 140), as, when(x.When), cond(x.Cond))
+	}
+	// tail は一覧の外に置いた行（書くかもしれない行、型が分からない行）と、その数
+	tail := func() {
+		if r.MayWriteTotal > 0 {
+			n := strconv.Itoa(r.MayWriteTotal)
+			if r.MayWriteTotal > len(r.MayWrite) {
+				n = strconv.Itoa(len(r.MayWrite)) + " of " + n
+			}
+			b.line("address taken or passed by name (may write, not counted above): %s", n)
+			for _, x := range r.MayWrite {
+				row(x)
+			}
+		}
 		if r.Unsure > 0 {
-			b.line("%d use(s) of .%s whose receiver type could not be followed were left out", r.Unsure, r.Word)
+			shown := ""
+			if len(r.Maybe) > 0 && r.Unsure > len(r.Maybe) {
+				shown = fmt.Sprintf(" (showing %d)", len(r.Maybe))
+			}
+			b.line("maybe: %d use(s) of .%s whose type is not known (the receiver could not be followed, or the member name is passed to a macro); may be struct %s, not counted above%s", r.Unsure, r.Word, r.Struct, shown)
+			for _, x := range r.Maybe {
+				row(x)
+			}
 		}
 	}
 	if len(r.Refs) == 0 {
 		b.line("%s: no references", r.Word)
-		unsure()
+		tail()
 		b.hint(r.Hint)
 		b.hint(engine.ProfileHint(r.CompiledOut))
 		return b.String()
@@ -370,21 +406,9 @@ func References(r engine.RefResult) string {
 	}
 	b.line("%s (%s): %s", of, r.Engine, count)
 	for _, x := range r.Refs {
-		fn := ""
-		if x.Func != "" {
-			fn = " [" + x.Func + "]"
-		}
-		as := ""
-		if x.As != "" {
-			as = "  [as " + strings.ReplaceAll(x.As, ",", " and ") + "]"
-		}
-		if x.Access != "" && x.Access != "read" {
-			// 読むだけの行には付けない。書きもする行（x++）とアドレスを取る行（&x）だけ
-			as += "  [" + strings.ReplaceAll(strings.Replace(x.Access, "addr", "address taken", 1), ",", " and ") + "]"
-		}
-		b.line("  %s%s  %s%s%s%s", loc(x.File, x.Line), fn, clip(x.Text, 140), as, when(x.When), cond(x.Cond))
+		row(x)
 	}
-	unsure()
+	tail()
 	b.hint(r.Hint)
 	b.hint(engine.ProfileHint(r.CompiledOut))
 	return b.String()
@@ -435,6 +459,12 @@ func GroupedReferences(r engine.RefGroupResult) string {
 			}
 			b.line("    %s  %s: %s", s.Key, where, strings.Join(nums, ","))
 		}
+	}
+	if r.MayWrite > 0 {
+		b.line("not counted: %d line(s) that take the address of %s or pass it by name to a call that may write it; `refs %s --assign` lists them", r.MayWrite, r.Word, r.Word)
+	}
+	if r.Unsure > 0 {
+		b.line("not counted: %d use(s) whose type is not known (maybe struct %s); `refs %s --type %s` lists them", r.Unsure, r.Struct, r.Word, r.Struct)
 	}
 	return b.String()
 }
@@ -937,6 +967,15 @@ func Impact(r engine.ImpactResult) string {
 				extra += "  [called only through pointers]"
 			}
 			b.line("  %s  %s  %s %s at %d%s%s", f.Func, loc(f.File, f.Line), verb, f.Via, f.CallLine, extra, cond(f.Cond))
+		}
+	}
+	if r.Untyped > 0 {
+		b.line("not followed: %d use(s) whose type is not known (the receiver could not be followed, or the member name is passed to a macro; maybe struct %s):", r.Untyped, r.Struct)
+		for _, s := range r.UntypedAt {
+			b.line("  %s", clip(s, 140))
+		}
+		if r.Untyped > len(r.UntypedAt) {
+			b.more(len(r.UntypedAt), r.Untyped)
 		}
 	}
 	if len(r.FileScope) > 0 {

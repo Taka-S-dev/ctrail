@@ -31,18 +31,18 @@ func TestAccessLabel(t *testing.T) {
 		{"f(s->x, &x);", "read,addr"},
 	}
 	for _, c := range cases {
-		if got := AccessLabel(Accesses(c.text, "x")); got != c.want {
+		if got := AccessLabel(Accesses(c.text, "x", nil)); got != c.want {
 			t.Errorf("%q: got %q, want %q", c.text, got, c.want)
 		}
 	}
 }
 
 func TestReadAtSkipsPlainWrites(t *testing.T) {
-	if got := ReadAt("x = 1;", "x"); len(got) != 0 {
+	if got := ReadAt("x = 1;", "x", nil); len(got) != 0 {
 		t.Errorf("a plain assignment is not a read: %v", got)
 	}
 	// `len = skb->len` は左がローカルへの書き込み、右がメンバーの読み出し
-	got := ReadAt("len = skb->len;", "len")
+	got := ReadAt("len = skb->len;", "len", nil)
 	if len(got) != 1 || got[0] != 11 {
 		t.Errorf("got %v, want [11]", got)
 	}

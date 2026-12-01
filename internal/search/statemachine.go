@@ -56,7 +56,13 @@ const (
 // 型で 1 つの struct のメンバーに絞る、など）。ヘルパーの呼び出しから戻す遷移は、残った
 // 代入からだけ作る。
 func AnalyzeStateMachine(ctx context.Context, files []string, varName, dir, glob string, keep ...func(StateTransition) bool) StateMachine {
-	trs := splitTernaryTransitions(ScanStateTransitions(files, varName))
+	return AnalyzeStateMachineWith(ctx, files, varName, dir, glob, nil, keep...)
+}
+
+// AnalyzeStateMachineWith は AnalyzeStateMachine に、引数へ書き込む呼び出しの判定（w。木の中の
+// #define を読む）を足したもの。
+func AnalyzeStateMachineWith(ctx context.Context, files []string, varName, dir, glob string, w *Writers, keep ...func(StateTransition) bool) StateMachine {
+	trs := splitTernaryTransitions(ScanStateTransitionsWith(files, varName, w))
 	if len(keep) > 0 && keep[0] != nil {
 		kept := trs[:0:0]
 		for _, tr := range trs {
@@ -156,8 +162,12 @@ func expandHelperCalls(ctx context.Context, trs []StateTransition, varName, dir 
 	}
 
 	var out []StateTransition
+	helperName := map[string]bool{}
+	for _, h := range helpers {
+		helperName[h.name] = true
+	}
 	for _, tr := range scanStateFilesWith(files, varName, helpers, knownFuncName(dir)) {
-		if tr.Via == "" {
+		if !helperName[tr.Via] {
 			// 直接代入は走査済みファイルなら二重、未走査ファイルなら
 			// 対象範囲の外から来たものなので、どちらも加えない
 			continue

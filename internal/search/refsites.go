@@ -30,8 +30,12 @@ type RefQuery struct {
 	Filter string
 	// CallersOnly は呼び出し元一覧用。囲む関数が要る＆関数ごとに1件へまとめる。
 	CallersOnly bool
-	// AssignOnly はその語へ書き込んでいる行だけに絞る。
+	// AssignOnly はその語へ書き込んでいる行だけに絞る。書き込むと分かっている呼び出し
+	// （WRITE_ONCE、atomic_set、memcpy の宛先、本体で書き込む #define）に渡している行も含む。
 	AssignOnly bool
+	// MayWrite を渡すと、AssignOnly のときに「書くかもしれない」行（アドレスを本体の分からない
+	// 関数へ渡す、など）を落とさずにここへ集める。書き込みの一覧とは別に数える
+	MayWrite *MayWrites
 	// ReadOnly はその語を読んでいる行（読み出し・++ などの読み書き・アドレスを取る &）だけに
 	// 絞る。AssignOnly の裏返し（Accesses を見よ）
 	ReadOnly bool
@@ -47,6 +51,12 @@ type RefQuery struct {
 	// Total を渡すと、上限で切る前の件数が分かったときに書き込む（分からなければ -1）。
 	// 打ち切った一覧に「N of TOTAL」と添えるため。数えるためだけに残りを解決はしない
 	Total *int
+}
+
+// MayWrites は書き込みに絞ったとき、書き込みとは言えないが書くかもしれない行。
+type MayWrites struct {
+	Sites []CallSite // 上限（RefQuery.Limit）までの行
+	Total int        // 上限で切る前の数
 }
 
 // RefTiming は参照検索1回の内訳。
@@ -75,6 +85,7 @@ func FindRefSites(ctx context.Context, q RefQuery) ([]CallSite, string, bool, er
 		// アセンブリ（.S）からの呼び出し（Linux の head_64.S の call start_kernel）も参照
 		q.Glob = SourceGlob + ",*.S"
 	}
+	w := WritersFor(q.Root)
 	if !q.NoIndex && GtagsAvailable(q.Root) {
 		t0 := time.Now()
 		hits, err := gtagsRawRefs(ctx, q.Word, q.Root)
@@ -108,10 +119,18 @@ func FindRefSites(ctx context.Context, q RefQuery) ([]CallSite, string, bool, er
 			// （openssl の hand_state で実際に起きた。代入は数百件あるのに、
 			// 索引順で先頭 200 件が switch の比較で埋まっていた）
 			if q.AssignOnly {
-				hits = keepAssignRaw(hits, q.Word)
+				var may []DefHit
+				hits, may = keepWriteRaw(hits, q.Word, w)
+				if q.MayWrite != nil {
+					q.MayWrite.Total = len(may)
+					if len(may) > q.Limit {
+						may = may[:q.Limit]
+					}
+					q.MayWrite.Sites = keepMatchingSites(ResolveRefSites(may, q.Word), terms)
+				}
 			}
 			if q.ReadOnly {
-				hits = keepRawLines(hits, func(text string) bool { return len(ReadAt(text, q.Word)) > 0 })
+				hits = keepRawLines(hits, func(text string) bool { return readsLine(text, q.Word, w) })
 			}
 			budget := q.Limit * 2
 			if q.CallersOnly {
@@ -151,7 +170,7 @@ func FindRefSites(ctx context.Context, q RefQuery) ([]CallSite, string, bool, er
 				sites = keepMatchingSites(sites, terms)
 			}
 			MarkIndirectCalls(sites, q.Word)
-			MarkAssignments(sites, q.Word)
+			markAssignmentsWith(sites, q.Word, w)
 
 			// 呼び出し元は 0 件でも索引の答えとして返す（0 件 = 呼び出し元
 			// なし）。参照一覧は従来どおり rg へ落ちる — 索引対象外の
@@ -188,19 +207,35 @@ func FindRefSites(ctx context.Context, q RefQuery) ([]CallSite, string, bool, er
 		return sites, "rg", truncated, err
 	}
 	sites, truncated, err := rgRefSites(ctx, q.Word, q.Scope, q.Glob, q.Limit,
-		parseRefFilter(q.Filter), q.AssignOnly, q.ReadOnly)
+		parseRefFilter(q.Filter), q.AssignOnly, q.ReadOnly, w, q.MayWrite)
 	if q.Timing != nil {
 		q.Timing.ScanMS = time.Since(t2).Milliseconds()
 	}
 	return sites, "rg", truncated, err
 }
 
-// keepAssignRaw は解決前の生ヒットを「その語へ書き込んでいる行」だけに削る。
+// keepWriteRaw は解決前の生ヒットを「その語へ書き込んでいる行」だけに削る。2 つ目の戻り値は
+// 書くかもしれないだけの行（アドレスを本体の分からない関数へ渡す、など）。
 // 判定はコメント・文字列を落とした行で行う（生の行だと `printf("x = %d")` の
-// 書式文字列が代入に見える）。読めないファイルは判定できないので残す
-// ＝ 後段の解決で改めて判定される。
-func keepAssignRaw(hits []DefHit, word string) []DefHit {
-	return keepRawLines(hits, assignMatcher(word).MatchString)
+// 書式文字列が代入に見える）。
+func keepWriteRaw(hits []DefHit, word string, w *Writers) (sure, may []DefHit) {
+	re := assignMatcher(word)
+	code := codeOnlyCache{}
+	sure = hits[:0:0]
+	for _, h := range hits {
+		text := h.Text
+		if lines, err := CachedLines(h.File); err == nil {
+			text = codeLineAt(code, h.File, lines, h.Line, h.Text)
+		}
+		s, m := w.lineWrites(text, word, re)
+		switch {
+		case s:
+			sure = append(sure, h)
+		case m:
+			may = append(may, h)
+		}
+	}
+	return sure, may
 }
 
 // keepRawLines は解決前の生ヒットを、コメント・文字列を落とした行が match に当たるものだけに削る。
@@ -496,7 +531,7 @@ func capSites(sites []CallSite, limit int) ([]CallSite, bool) {
 // gtags 経路は既にこの順序になっている。
 //
 // パスでの絞り込みはこれだけでは足りず、rg 自身にも渡す必要がある（下記）。
-func rgRefSites(ctx context.Context, word, dir, glob string, limit int, terms []refTerm, assignOnly, readOnly bool) ([]CallSite, bool, error) {
+func rgRefSites(ctx context.Context, word, dir, glob string, limit int, terms []refTerm, assignOnly, readOnly bool, w *Writers, mayOut *MayWrites) ([]CallSite, bool, error) {
 	found, err := SearchHits(ctx, Options{
 		Pattern: `\b` + regexp.QuoteMeta(word) + `\b`,
 		Dir:     dir,
@@ -544,11 +579,18 @@ func rgRefSites(ctx context.Context, word, dir, glob string, limit int, terms []
 		// 代入の印はここで付ける。上限に達した経路で後からまとめて付けると、
 		// 早期 return がそれを飛ばして、打ち切られた一覧だけ印が消える
 		codeText := codeLineAt(code, m.File, lines, m.Line, site.Text)
-		site.Assign = assignRe.MatchString(codeText)
+		var may bool
+		site.Assign, may = w.lineWrites(codeText, word, assignRe)
 		if assignOnly && !site.Assign {
+			if may && mayOut != nil {
+				mayOut.Total++
+				if len(mayOut.Sites) < limit {
+					mayOut.Sites = append(mayOut.Sites, site)
+				}
+			}
 			continue
 		}
-		if readOnly && len(ReadAt(codeText, word)) == 0 {
+		if readOnly && len(ReadAt(codeText, word, w)) == 0 {
 			continue
 		}
 		if len(sites) >= limit {
@@ -605,3 +647,6 @@ func rgRefBudget(limit int, filtered bool) int {
 	}
 	return limit * 10
 }
+
+// Truncated は上限で切ったか。
+func (m *MayWrites) Truncated() bool { return m != nil && m.Total > len(m.Sites) }

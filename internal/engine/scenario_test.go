@@ -38,6 +38,11 @@ import (
 //	//                                  （種類:名前[:渡した関数][:2 件以上なら数]）
 //	// want refs-type NAME TYPE = f g  そのstruct のメンバーとして NAME に書き込む関数の集合
 //	// want refs-type-any NAME TYPE = f g  そのstruct のメンバーとして NAME を使う（読み書き問わず）関数の集合
+//	// want refs-maywrite NAME TYPE = f g  --assign で「書くかもしれない」組に出る関数の集合
+//	// want refs-via NAME TYPE = f:WRITE_ONCE  --assign で呼び出しを通して書き込む関数と、呼んでいる名前
+//	// want refs-group-value NAME TYPE = v w  --assign --group value の見出し（値）の集合
+//	// want refs-maybe NAME TYPE = file:line  --type で型を辿れずに「たぶん」に出る行の集合
+//	// want impact-untyped NAME TYPE = file:line  impact --type で型を辿れずに辿らなかった行の集合
 //	// want unused DIR|FILE = f g      使われていない static 関数の集合
 //	// want unused-out DIR|FILE = f g  使われていない static 関数のうち、コンパイルされないと分かるもの
 //	// want unused-global DIR = f g     --global で使われていない外部リンケージの関数の集合
@@ -95,6 +100,7 @@ import (
 //	// want hooks-sets SCOPE = v=f:if_x v>prev  入れる値と条件、前の値を受け取る変数
 //	// want hooks-decls SCOPE = v:a.h:3  extern の宣言
 //	// want hooks-unused SCOPE = v       宣言だけの変数
+//	// want states-via VAR = A>B:via  遷移（元>先。元が決まらなければ空）と、呼び出しを通した書き込みの名前（無ければ -）
 //	// want states-when VAR = A>B:if_x  遷移（元>先）と、代入の行の実行の条件（遷移元を決めたものは除く）
 //	// want raises NAME DEPTH = ERROR:f>g  エラーを出す所の重さ（空白は _）と、起点からの関数の並び
 //	// want raises-when NAME = elog:if_x  エラーを出す呼び出しと、その実行の条件（無ければ -）
@@ -289,6 +295,65 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			fs = append(fs, x.Func)
 		}
 		return setString(fs), nil
+	case "refs-maywrite", "refs-via", "refs-maybe":
+		r, err := e.References(ctx, RefOptions{Word: arg(0), Type: arg(1), Assign: c.query != "refs-maybe"})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		switch c.query {
+		case "refs-maywrite":
+			for _, x := range r.MayWrite {
+				rows = append(rows, x.Func)
+			}
+		case "refs-via":
+			for _, x := range r.Refs {
+				if x.Via != "" {
+					rows = append(rows, x.Func+":"+x.Via)
+				}
+			}
+		case "refs-maybe":
+			for _, x := range r.Maybe {
+				rows = append(rows, x.File+":"+strconv.Itoa(x.Line))
+			}
+		}
+		return setString(rows), nil
+	case "refs-group-value":
+		r, err := e.GroupReferences(ctx, RefOptions{Word: arg(0), Type: arg(1), Assign: true, Group: "value"})
+		if err != nil {
+			return "", err
+		}
+		var keys []string
+		for _, g := range r.Groups {
+			keys = append(keys, g.Key)
+		}
+		return setString(keys), nil
+	case "impact-untyped":
+		r, err := e.Impact(ctx, ImpactOptions{Word: arg(0), Type: arg(1), Depth: 1})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, s := range r.UntypedAt {
+			rows = append(rows, strings.Fields(s)[0])
+		}
+		return setString(rows), nil
+	case "states-via":
+		r, err := e.States(ctx, arg(0), "", "")
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, f := range r.Summary.From {
+			for _, ed := range f.Edges {
+				via := ed.Via
+				if via == "" {
+					via = "-"
+				}
+				rows = append(rows, f.From+">"+ed.To+":"+via)
+			}
+		}
+		return setString(rows), nil
 	case "refs-global", "refs-as":
 		r, err := e.References(ctx, RefOptions{Word: arg(0), Global: c.query == "refs-global", Assign: c.query == "refs-global"})
 		if err != nil {

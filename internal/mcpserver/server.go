@@ -253,7 +253,7 @@ type searchIn struct {
 
 type refsIn struct {
 	Word     string `json:"word" jsonschema:"symbol to look for: field, global, macro, enum constant or function"`
-	Assign   bool   `json:"assign,omitempty" jsonschema:"only lines that write the symbol"`
+	Assign   bool   `json:"assign,omitempty" jsonschema:"only lines that write the symbol, also through WRITE_ONCE, atomic ops, memcpy and macros or functions that write their argument; addresses passed to functions of unknown body come apart as may_write"`
 	Read     bool   `json:"read,omitempty" jsonschema:"only lines that read the symbol; x++ and x += 1 count as read and write, &x as address taken; each line is marked"`
 	Filter   string `json:"filter,omitempty" jsonschema:"narrow before the cap: space = AND, -word excludes, path:x matches the path"`
 	Group    string `json:"group,omitempty" jsonschema:"count per value, func or file instead of listing; two levels like value,func"`

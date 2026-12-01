@@ -180,7 +180,7 @@ func cmdRefs(ctx context.Context, c *call) error {
 	o := engine.RefOptions{}
 	c.fs.StringVar(&o.Dir, "dir", "", "only under this directory")
 	c.fs.IntVar(&o.Limit, "limit", 100, "most references")
-	c.fs.BoolVar(&o.Assign, "assign", false, "only lines that write NAME (=, +=, ++, ...)")
+	c.fs.BoolVar(&o.Assign, "assign", false, "only lines that write NAME (=, +=, ++, WRITE_ONCE, atomic_set, memcpy, macros that write it, ...)")
 	c.fs.BoolVar(&o.Read, "read", false, "only lines that read NAME (x++ and x += 1 read and write, &x takes the address); each line is marked")
 	c.fs.StringVar(&o.Filter, "filter", "", "narrow before the cap: space = AND, -word excludes, path:x matches the path")
 	c.fs.StringVar(&o.Group, "group", "", "count per value, func or file instead of listing; two levels like value,func")

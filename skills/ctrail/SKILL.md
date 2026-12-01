@@ -86,7 +86,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | Where does this text appear? | `search TEXT` — hits carry `[func@line]`; quote `"->next"` (text starting with `->` is an argument; put `--` before other text starting with `-`) |
 | The text has thousands of hits: where do they cluster? | `search TEXT --group dir` (or `func`, `file`); `--files` for the file names with counts |
 | Is this line compiled in? | `ifdef FILE:LINE --config FILE` (each `#if` on, off or undecided, with the names that decide it); without a profile it only reports the guard |
-| A state machine | `states VAR` (`--type T` when the member name is shared, like `state`; a state set through a setter macro such as `SET_STATE(s, X)` is not seen, so check `refs VAR --assign` too) |
+| A state machine | `states VAR` (`--type T` when the member name is shared, like `state`; states set through `WRITE_ONCE(s->st, X)` or a macro that assigns its argument are seen, but a setter macro that names the member itself, such as `SET_STATE(s, X)`, is not, so check `refs VAR --assign` too) |
 | Where to start reading / what depends on what | `structure`, `structure DIR` (see below) |
 | What does part A use from part B? | `structure --from A --to B`, with the labels of an `A>B` edge |
 | Is F recursive? Any recursion or include cycle here? | `path F F`; `cycles DIR` (direct calls only); `cycles DIR --includes` |
@@ -286,7 +286,13 @@ left out of the links.
 - **`--type`** keeps a member's uses whose receiver resolves to that struct (typedefs and
   chains such as `s->statem.state` followed; every use on a line is checked, so a line with
   `a->x + b->x` is kept when either receiver is that struct). Uses whose receiver cannot be
-  typed (a cast, a `void *`, a macro) are left out and counted.
+  typed (a cast, a `void *`, a member name passed to a macro or `offsetof`) are left out of the
+  list, counted, and listed under "maybe" (`impact --type` names them under "not followed").
+- **Writes through calls.** `--assign` counts `WRITE_ONCE`, `atomic_*`, bit operations,
+  `memcpy`/`memset` destinations, and macros or short functions whose body writes the argument
+  (`ItemPointerSet(&t->t_self, ...)`), tagged `[via NAME]`. An address passed to a function whose
+  body is not read (too long, a function pointer, outside the tree) is not counted as a write but
+  listed under "may write"; a `const T *` parameter is a read.
 - **`unused`** reads a static function's own file, including files it includes from its own
   folder. A listed function means no use was seen there; names built with `##` and uses in
   generated files missing from the tree go under "may be used", and those can still be used.

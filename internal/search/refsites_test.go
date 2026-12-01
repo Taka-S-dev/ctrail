@@ -351,7 +351,7 @@ func TestRgRefSitesNarrowsBeforeCap(t *testing.T) {
 
 	t.Run("絞り込み", func(t *testing.T) {
 		sites, _, err := rgRefSites(context.Background(), "target", root, "", 5,
-			parseRefFilter("keep"), false, false)
+			parseRefFilter("keep"), false, false, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -366,7 +366,7 @@ func TestRgRefSitesNarrowsBeforeCap(t *testing.T) {
 	})
 
 	t.Run("代入だけ", func(t *testing.T) {
-		sites, _, err := rgRefSites(context.Background(), "target", root, "", 5, nil, true, false)
+		sites, _, err := rgRefSites(context.Background(), "target", root, "", 5, nil, true, false, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +411,7 @@ func TestKeepAssignRawRunsBeforeTheBudget(t *testing.T) {
 		t.Fatalf("下準備が想定と違う: %d 件", len(hits))
 	}
 
-	got := keepAssignRaw(hits, "target")
+	got, _ := keepWriteRaw(hits, "target", nil)
 	if len(got) != 5 {
 		t.Fatalf("代入 %d 件, want 5", len(got))
 	}

@@ -2,6 +2,7 @@ package search
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -15,6 +16,12 @@ import (
 // 来たかを推定すると、条件分岐や fall-through の解釈を誤ったときに黙って
 // 嘘をつく。ここでは「書いている行かどうか」しか答えない。
 func MarkAssignments(sites []CallSite, word string) {
+	markAssignmentsWith(sites, word, nil)
+}
+
+// markAssignmentsWith は MarkAssignments に、引数へ書き込む呼び出しの判定（w）を足したもの。
+// WRITE_ONCE(s->x, v) や ItemPointerSet(&t->x, ...) のような、呼び出しを通した書き込みも印を付ける。
+func markAssignmentsWith(sites []CallSite, word string, w *Writers) {
 	re := assignMatcher(word)
 
 	// 判定はコメント・文字列を落とした行で行う。生の行を見ると
@@ -28,7 +35,7 @@ func MarkAssignments(sites []CallSite, word string) {
 				text = c[n-1]
 			}
 		}
-		sites[i].Assign = re.MatchString(text)
+		sites[i].Assign, _ = w.lineWrites(text, word, re)
 	}
 }
 
@@ -63,15 +70,51 @@ func assignRe(quotedWord, prefix string) *regexp.Regexp {
 // WrittenAt は text の中で word へ書き込んでいる出現の、語の先頭の位置を返す。
 // `len = skb->len` で書き込まれているのは左の len で、右の skb->len は読み出し。
 // 「どの struct のメンバーへの書き込みか」は、この位置の語の受け手で決める。
-func WrittenAt(text, word string) []int {
+// 書き込むと分かっている呼び出しに渡している出現（WRITE_ONCE(s->len, v)）も含む。
+// w は nil でもよい（組み込みの表だけで判定する）。
+func WrittenAt(text, word string, w *Writers) []int {
 	reWord := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
 	var out []int
 	for _, m := range assignMatcher(word).FindAllStringIndex(text, -1) {
-		if w := reWord.FindStringIndex(text[m[0]:m[1]]); w != nil {
-			out = append(out, m[0]+w[0])
+		if l := reWord.FindStringIndex(text[m[0]:m[1]]); l != nil {
+			out = append(out, m[0]+l[0])
+		}
+	}
+	for _, cw := range w.CallWritesIn(text, word) {
+		if cw.Sure && !containsInt(out, cw.Pos) {
+			out = append(out, cw.Pos)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// MayWriteAt は text の中で word を「書くかもしれない」形で渡している出現の位置を返す
+// （アドレスを本体の分からない関数へ渡す、メンバーの名前を offsetof やマクロへ渡す）。
+// 書き込むと分かっている出現は WrittenAt の側で、ここには入れない。
+func MayWriteAt(text, word string, w *Writers) []int {
+	var out []int
+	for _, cw := range w.CallWritesIn(text, word) {
+		if cw.May && !cw.Sure {
+			out = append(out, cw.Pos)
 		}
 	}
 	return out
+}
+
+// LineWrites は 1 行（コメント・文字列を落としたもの）が word へ書き込む（sure）か、
+// 書くかもしれないだけ（may）かを返す。
+func LineWrites(text, word string, w *Writers) (sure, may bool) {
+	return w.lineWrites(text, word, assignMatcher(word))
+}
+
+func containsInt(xs []int, x int) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 // 読み出しの判定（`refs NAME --read`）。上の書き込みの判定の裏返しで、行の字面だけを見る。
@@ -79,7 +122,10 @@ func WrittenAt(text, word string) []int {
 // 出現ごとに、次のどれか（複数）を持つ:
 //   - 書き込み: `x = v`（単純代入）
 //   - 読み書き: `x += v`、`x++`、`--x`（今の値を読んでから書くので両方）
-//   - アドレス: `&x`、`&s->x`（値は読まないが、渡した先で読み書きされうる）
+//   - 書き込み（呼び出し）: `WRITE_ONCE(x, v)`、`memset(&x, 0, n)`（書き込むと分かっている呼び出し。
+//     atomic_inc(&x) のように今の値も読むものは読み書き）
+//   - アドレス: `&x`、`&s->x`（値は読まないが、渡した先で読み書きされうる）。メンバーの名前を
+//     offsetof やマクロへ渡しているものも、位置を取っているのでこれに入れる
 //   - 読み出し: それ以外すべて（`x[i] = v`、`x->f = v` も x を読んでその先へ書くので読み出し）
 //
 // 「読む行」は読み出し・読み書き・アドレスのどれかがある行。アドレスを外すと
@@ -93,30 +139,47 @@ type Access struct {
 	Addr  bool // アドレスを取る（&x）
 	// Member は語の前に -> か . があること（struct のメンバーとしての出現）
 	Member bool
+	// Via は呼び出しを通した書き込みのときの、呼んでいる名前（WRITE_ONCE）
+	Via string
+	// MayWrite はアドレス（位置）を本体の分からない呼び出しへ渡していること
+	MayWrite bool
 }
 
-// Accesses は text の中の word の出現それぞれの使われ方を返す。
-func Accesses(text, word string) []Access {
+// Accesses は text の中の word の出現それぞれの使われ方を返す。w は nil でもよい。
+func Accesses(text, word string, w *Writers) []Access {
 	reWord := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
 	writes := map[int]bool{} // 語の位置 → 単純代入か
 	for _, m := range assignMatcher(word).FindAllStringIndex(text, -1) {
-		w := reWord.FindStringIndex(text[m[0]:m[1]])
-		if w == nil {
+		l := reWord.FindStringIndex(text[m[0]:m[1]])
+		if l == nil {
 			continue
 		}
-		pos := m[0] + w[0]
+		pos := m[0] + l[0]
 		rest := strings.TrimLeft(text[pos+len(word):], " \t")
 		writes[pos] = strings.HasPrefix(rest, "=") && !strings.HasPrefix(rest, "==")
+	}
+	calls := map[int]CallWrite{}
+	if strings.Contains(text, "(") {
+		for _, cw := range w.CallWritesIn(text, word) {
+			calls[cw.Pos] = cw
+		}
 	}
 	var out []Access
 	for _, l := range reWord.FindAllStringIndex(text, -1) {
 		before := strings.TrimRight(text[:l[0]], " \t")
 		a := Access{Pos: l[0], Member: strings.HasSuffix(before, "->") || strings.HasSuffix(before, ".")}
+		cw, call := calls[l[0]]
 		if plain, ok := writes[l[0]]; ok {
 			a.Write = true
 			a.Read = !plain // 複合代入と ++ / -- は今の値を読む
+		} else if call && cw.Sure {
+			a.Write, a.Read, a.Via = true, cw.ReadToo, cw.Callee
 		} else if addressTaken(text, l[0]) {
 			a.Addr = true
+			a.MayWrite = call && cw.May
+		} else if call && cw.May {
+			// メンバーの名前を offsetof やマクロへ渡している: 位置を取っている
+			a.Addr, a.MayWrite = true, true
 		} else {
 			a.Read = true
 		}
@@ -127,9 +190,9 @@ func Accesses(text, word string) []Access {
 
 // ReadAt は text の中で word を読んでいる出現（読み出し・読み書き・アドレス）の、
 // 語の先頭の位置を返す。WrittenAt の裏返し。
-func ReadAt(text, word string) []int {
+func ReadAt(text, word string, w *Writers) []int {
 	var out []int
-	for _, a := range Accesses(text, word) {
+	for _, a := range Accesses(text, word, w) {
 		if a.Read || a.Addr {
 			out = append(out, a.Pos)
 		}
@@ -209,4 +272,32 @@ func addressTaken(text string, pos int) bool {
 		return unaryKeywords[prev[i:]]
 	}
 	return true
+}
+
+// readsLine は 1 行が word を読んでいるか（ReadAt が空でないか）。呼び出しの引数でない
+// 出現が 1 つでも読み出しかアドレスなら、呼び出し先の定義を引かずに答える
+// （--read の絞り込みは索引の全件に掛かるので、引く回数を減らす）。
+func readsLine(text, word string, w *Writers) bool {
+	writes := map[int]bool{}
+	reWord := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
+	for _, m := range assignMatcher(word).FindAllStringIndex(text, -1) {
+		if l := reWord.FindStringIndex(text[m[0]:m[1]]); l != nil {
+			writes[m[0]+l[0]] = true
+		}
+	}
+	for _, p := range wordPositions(text, word) {
+		if writes[p] {
+			continue
+		}
+		ac, ok := argContext(text, p, len(word))
+		if !ok {
+			return true
+		}
+		if _, builtin := builtinWriteRule(ac.callee); ac.addr && !builtin {
+			// アドレスを渡している。書き込むだけの呼び出しかは定義を読まないと分からないので、
+			// ここでは残す（一覧の側で行の使われ方を付け、書き込むだけの行は落とす）
+			return true
+		}
+	}
+	return len(ReadAt(text, word, w)) > 0
 }
