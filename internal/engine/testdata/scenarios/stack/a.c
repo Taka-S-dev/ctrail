@@ -51,3 +51,7 @@ void lonely(void) { }
 // want stack-def helper@b.c:3 = helper:b.c:2
 // want stack-def helper@/build/x/b.c:3 other = helper:b.c:2 other:b.c:3
 // want stack-line helper@a.c:2 top@a.c:28 = helper:ok top:other
+
+/* context に名前をいくつも渡す: 名前の間の経路（逆向きも）と、それぞれの context */
+// want context-links top by_ptr lonely = top>by_ptr by_ptr/lonely ctx:top ctx:by_ptr ctx:lonely
+// want context-links leaf mid = leaf<mid ctx:leaf ctx:mid

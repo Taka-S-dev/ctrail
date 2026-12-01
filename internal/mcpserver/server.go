@@ -380,9 +380,10 @@ type ifdefIn struct {
 }
 
 type contextIn struct {
-	Word string `json:"word,omitempty" jsonschema:"function name (NAME@FILE picks one of several)"`
-	File string `json:"file,omitempty" jsonschema:"file of the function; use with line instead of word"`
-	Line int    `json:"line,omitempty" jsonschema:"any line inside the function"`
+	Word  string   `json:"word,omitempty" jsonschema:"function name (NAME@FILE picks one of several)"`
+	Words []string `json:"words,omitempty" jsonschema:"several function names (up to 5) instead of word: the context of each, led by the call paths linking each name to the next"`
+	File  string   `json:"file,omitempty" jsonschema:"file of the function; use with line instead of word"`
+	Line  int      `json:"line,omitempty" jsonschema:"any line inside the function"`
 	JSONOpt
 }
 
@@ -777,8 +778,15 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outGraph(e, in.JSONOpt, in.GraphOpt, r, func() string { return render.States(r) }, func(f string) string { return render.StatesGraph(r, f) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "context", Description: "Start here to understand one function: its signature and comment, the body (long bodies keep the head and the lines with calls and returns, with the left-out ranges named), the calls worth following, the functions its calls through function pointers can reach, its callers with the conditions they call it under, and the structs in its signature. One call instead of def + body + callees + callers + targets."},
+	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "context", Description: "Start here to understand one function: its signature and comment, the body (long bodies keep the head and the lines with calls and returns, with the left-out ranges named), the calls worth following, the functions its calls through function pointers can reach, its callers with the conditions they call it under, and the structs in its signature. One call instead of def + body + callees + callers + targets. words=[A,B,C] reads several functions at once, led by the call paths linking each to the next (either direction)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in contextIn) (*mcp.CallToolResult, any, error) {
+			if len(in.Words) > 0 {
+				r, err := e.ContextMany(ctx, in.Words)
+				if err != nil {
+					return nil, nil, err
+				}
+				return outIndexed(e, in.JSONOpt, r, func() string { return render.ContextMany(r) })
+			}
 			r, err := e.Context(ctx, in.Word, in.File, in.Line)
 			if err != nil {
 				return nil, nil, err

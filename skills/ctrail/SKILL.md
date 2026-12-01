@@ -48,6 +48,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | Which line printed this log / error text? | `logsite "TEXT"` — paste the line as it is, before any grep |
 | A crash came with a backtrace / oops | `stack` with the trace on stdin (or as one argument) — each frame's definition and whether each frame calls the next |
 | Everything needed to read `F` | `context F` |
+| The report names several functions | `context A B C` — each one, led by the call paths linking them (one call instead of several `context` and `path`) |
 | Where is `F` defined? | `def F` (several at once: `def A B C`; `--info` adds signature and comment) |
 | What does `x` mean on this line? | `def x --at FILE:LINE` (a parameter or local there wins) |
 | I don't know the exact name | `sym 'recipe.*(save\|write)'` (`^` and `$` anchor it) |

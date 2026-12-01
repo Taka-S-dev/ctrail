@@ -141,7 +141,7 @@ func init() {
 	commands = []command{
 		{"status", "[--coverage]", "index state (fresh or stale), tools found, and what to do next", cmdStatus},
 		{"index", "[--update] [--gtags|--ctags]", "build or update the gtags and ctags indexes", cmdIndex},
-		{"context", "NAME|FILE:LINE", "one function in one answer: signature, comment, body (long ones trimmed), calls, pointer targets, callers, types", cmdContext},
+		{"context", "NAME|FILE:LINE | NAME NAME...", "one function in one answer: signature, comment, body (long ones trimmed), calls, pointer targets, callers, types; with several names, each of them plus the call paths linking them", cmdContext},
 		{"def", "NAME... [--file F] [--dir D] [--at FILE:LINE] [--info]", "where NAME is defined (gtags -> ctags -> rg), with its signature and comment on --info", cmdDef},
 		{"sym", "PATTERN [--kind K] [--case] [--limit N] [--path P]", "find symbols whose NAME matches a regex", cmdSym},
 		{"search", "PATTERN [--regex] [--word] [--case] [--glob G] [--dir D] [--context N] [--limit N] [--offset N] [--enc E] [--group func|file|dir] [--files]", "text search, with the enclosing function of each hit (--group: counts per function, file or directory)", cmdSearch},

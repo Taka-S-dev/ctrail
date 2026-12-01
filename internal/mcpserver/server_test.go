@@ -200,6 +200,7 @@ func TestTools(t *testing.T) {
 		{"ifdef", map[string]any{"file": "a.c", "line": 5}, nil},
 		{"states", map[string]any{"var": "state"}, []string{"2"}},
 		{"context", map[string]any{"word": "a_read"}, []string{"helper"}},
+		{"context", map[string]any{"words": []string{"entry", "helper"}}, []string{"how the functions connect", "path entry -> helper", "== helper"}},
 		{"unused", map[string]any{}, nil},
 		{"logsite", map[string]any{"text": `could not open file "base/1/1259": No such file or directory`}, []string{"log.c:4", "[report@1]", "log_error", "whole format", "[when if fd < 0]"}},
 		{"stack", map[string]any{"text": "helper a_read run"}, []string{"<- #1 a_read: direct call", "<- #2 run: through pointer ->read"}},

@@ -834,6 +834,13 @@ func cmdContext(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	if len(c.pos) > 1 {
+		r, err := e.ContextMany(ctx, c.pos)
+		if err != nil {
+			return err
+		}
+		return c.emit(r, func() string { return render.ContextMany(r) })
+	}
 	r, err := e.Context(ctx, word, file, line)
 	if err != nil {
 		return err
