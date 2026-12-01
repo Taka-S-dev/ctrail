@@ -219,10 +219,14 @@ claude mcp add ctrail -- ctrail mcp
 - C/C++ のファイルは拡張子で見分け、どのコマンドでも同じです: ソースは `.c .cc .cpp .cxx
   .c++`、ヘッダーは `.h .hh .hpp .hxx .h++`（大文字小文字は区別しない）、取り込みの断片の
   `.inc .inl .ipp .tcc` は `#include` を読みますが、索引が古いかの判定には数えません。
-- `includes` と `includers` は、ツリーに同じ名前のファイルが複数あるヘッダーを、一番近い
-  ものに結びます。ビルドの `-I` の順では別のものになることがあるので、その結び付きは推測と
-  して示します（JSON の `guessed`。選ばなかった候補は `others`）。`/* */` のコメントの中の
-  `#include` は読みません。
+- `includes` と `includers` は、ツリーに同じ名前のファイルが複数あるヘッダーを、`-I` の順が
+  分かればその順で結びます。順は `.ctrail/config.json` の `"include": ["include",
+  "arch/x86/include"]`、無ければルートか `build/` の `compile_commands.json` の `-I`、無ければ
+  よくある形（Linux カーネルのツリーは `include` を `include/uapi` より先、`src/include` の
+  あるツリーはそれ）から決め、どれを使ったかを `status` が示します。分からなければ一番近い
+  ものに結び、推測として示します（JSON の `guessed`。選ばなかった候補は `others`）。
+  `compile_commands.json` のどの項目にも同じ値で出てくる `-D`/`-U` は既定のビルドの設定に
+  なります。`/* */` のコメントの中の `#include` は読みません。
 - `impact --diff` は、消したファイルと名前を変えたファイルも読みます（git と svn の差分）。
   消したファイルの関数・マクロ・型は、残りのツリーで名前で探し、消した本体そのものはもう
   読めないことを hint で言います（JSON の `deleted`・`renamed`）。

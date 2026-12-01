@@ -275,9 +275,10 @@ left out of the links.
 - **Static functions in headers.** One is the sure target only when the caller's file is
   seen to include that header; otherwise it is a candidate, and `path` rates the hop medium
   with the reason.
-- **Same-named headers.** `includes`/`includers` link a name that matches several headers to
-  the nearest one and list it as guessed (JSON `guessed`, the others in `others`): the
-  build's `-I` order decides.
+- **Same-named headers.** `includes`/`includers` follow the `-I` order when it is known
+  (`"include"` in `.ctrail/config.json`, `compile_commands.json`, or a Linux kernel or
+  `src/include` layout; `status` shows which). Otherwise they link the nearest header and
+  list it as guessed (JSON `guessed`, the others in `others`): the build's `-I` order decides.
 - **Which index answered.** Functions and macros come from gtags; struct members and many
   struct, union and enum tags exist only in ctags, so `sym`, `members`, `value` and `hooks`
   need the ctags index, and `typeof`, `targets` and `enum` find less without it. When the two

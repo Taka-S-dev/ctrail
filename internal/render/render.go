@@ -164,6 +164,17 @@ func Status(s engine.Status) string {
 	default:
 		b.line("map     not built")
 	}
+	switch inc := s.Include; {
+	case inc.Err != "":
+		b.line("include %s could not be read (%s); same-named headers are picked by nearness (guessed)", inc.File, inc.Err)
+	case len(inc.Dirs) > 0:
+		b.line("include %s (from %s)", strings.Join(inc.Dirs, ", "), inc.Source)
+	default:
+		b.line("include order not known; same-named headers are picked by nearness (guessed); set \"include\" in .ctrail/config.json or add compile_commands.json")
+	}
+	if n := len(s.Include.Defines) + len(s.Include.Undefs); n > 0 {
+		b.line("profile %d -D/-U from %s are the default build profile", n, s.Include.File)
+	}
 	if len(s.Exclude) > 0 {
 		b.line("exclude %s", strings.Join(s.Exclude, ", "))
 	}

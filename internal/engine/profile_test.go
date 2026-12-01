@@ -104,3 +104,27 @@ func TestConfigPathCwdThenRoot(t *testing.T) {
 		t.Errorf("missing file: %v", err)
 	}
 }
+
+// compile_commands.json の -D（どの項目にも同じ値のもの）は既定の設定になる。
+func TestDefaultProfileFromCompileCommands(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.ToSlash(root)
+	cc := `[{"directory": "` + dir + `", "file": "a.c", "command": "cc -DUSE_X -c a.c"}]`
+	if err := os.WriteFile(filepath.Join(root, "compile_commands.json"), []byte(cc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.c"), []byte("#ifdef USE_X\nint x;\n#endif\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Ifdef(context.Background(), "a.c", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Profile == nil || r.Profile.State != "active" || !strings.Contains(strings.Join(r.Profile.Sources, " "), "compile_commands.json") {
+		t.Errorf("profile = %+v", r.Profile)
+	}
+}

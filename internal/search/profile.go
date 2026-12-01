@@ -72,6 +72,27 @@ func (p *Profile) Undef(name string) {
 	p.setOrigin(name)
 }
 
+// AddFlags は -D と -U の並び（NAME、NAME=VALUE）を、出どころ origin として足す
+// （compile_commands.json から読んだもの）。足した名前の数を返す。
+func (p *Profile) AddFlags(defines, undefs []string, origin string) int {
+	p.loading = origin
+	defer func() { p.loading = "" }()
+	n := 0
+	for _, d := range defines {
+		if name, val, err := ParseDefineArg(d); err == nil {
+			p.Define(name, val)
+			n++
+		}
+	}
+	for _, u := range undefs {
+		if name, _, err := ParseDefineArg(u); err == nil {
+			p.Undef(name)
+			n++
+		}
+	}
+	return n
+}
+
 // Lookup は名前の設定での状態を返す。state は 1 = 定義あり（value はその値。ヘッダーの
 // `#define X` なら空）、-1 = 定義されない、0 = 設定に書かれていない。origin は出どころ。
 func (p *Profile) Lookup(name string) (state int, value, origin string) {

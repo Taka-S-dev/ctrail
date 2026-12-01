@@ -222,10 +222,14 @@ comes back as a tool error, not as an empty answer.
 - C/C++ files are told by extension, the same for every command: sources `.c .cc .cpp .cxx
   .c++`, headers `.h .hh .hpp .hxx .h++` (case ignored), and `.inc .inl .ipp .tcc` fragments,
   which are read for `#include` but not counted when judging whether the index is stale.
-- `includes` and `includers` resolve a header name that matches several files in the tree to
-  the nearest one; the build's `-I` order may pick another, so those links are listed as
-  guessed (JSON `guessed`, with the candidates not chosen in `others`). An `#include` inside
-  a `/* */` comment is not read.
+- `includes` and `includers` resolve a header name that matches several files in the tree by
+  the `-I` order when it is known: `"include": ["include", "arch/x86/include"]` in
+  `.ctrail/config.json`, else the `-I` flags of `compile_commands.json` at the root or in
+  `build/`, else a known layout (a Linux kernel tree: `include` before `include/uapi`; a tree
+  with `src/include`). `status` says which. Otherwise the nearest one is taken and listed as
+  guessed (JSON `guessed`, with the candidates not chosen in `others`). The `-D`/`-U` flags
+  every entry of `compile_commands.json` shares become the default build profile. An
+  `#include` inside a `/* */` comment is not read.
 - `impact --diff` reads deleted and renamed files (git and svn diffs): the functions, macros
   and types in a deleted file are searched by name in the rest of the tree, and the hint says
   the deleted bodies themselves are no longer there to read (JSON `deleted`, `renamed`).

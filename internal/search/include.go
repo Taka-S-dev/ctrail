@@ -267,8 +267,9 @@ const (
 // 結果は TTL キャッシュされる。
 func GetFileIncludes(absFile, root string) ([]IncludeNode, error) {
 	key := absFile + "\x00" + root
-	// 印は読む前に取る（読んでいる間に書き換わったら、次に読み直す）
-	stamp, gen, excl := statStamp(absFile), IndexGen(root), excludeFingerprint(root)
+	// 印は読む前に取る（読んでいる間に書き換わったら、次に読み直す）。-I の順が変われば
+	// <...> の解決も変わるので、順も印に入れる
+	stamp, gen, excl := statStamp(absFile), IndexGen(root), excludeFingerprint(root)+"\x00"+includeOrderKey(root)
 	_includeChainMu.Lock()
 	if e, ok := _includeChainCache[key]; ok && time.Now().Before(e.expiresAt) &&
 		e.stamp == stamp && e.gen == gen && e.excl == excl {
@@ -311,6 +312,7 @@ func getFileIncludesImpl(absFile, root string) ([]IncludeNode, error) {
 
 	// <...> 解決用にヘッダインデックスを構築（TTLキャッシュ）
 	headerIndex := cachedHeaderSuffixIndex(context.Background(), root)
+	order := IncludeOrderFor(root).Dirs
 
 	fileDir := filepath.Dir(absFile)
 	fromRel := ""
@@ -322,7 +324,7 @@ func getFileIncludesImpl(absFile, root string) ([]IncludeNode, error) {
 
 	// 逆向き（IncludersIndex）と同じ走査器で読む。複数行のコメントの中は数えない
 	for _, d := range scanIncludeDirectives(lines) {
-		toRel, others, ok := resolveInclude(d.Name, d.System, fileDir, root, fromRel, headerIndex)
+		toRel, others, ok := resolveInclude(d.Name, d.System, fileDir, root, fromRel, headerIndex, order)
 		if !ok {
 			continue
 		}
@@ -341,9 +343,13 @@ func getFileIncludesImpl(absFile, root string) ([]IncludeNode, error) {
 // <...> はツリーの中にあるものだけ。GetFileIncludes と IncludersIndex が同じ規則で解く。
 // fromRel は取り込む側のファイル（root からの相対）。同じ名前のヘッダーが複数あるとき、
 // 近いものを選ぶのに使う（headerSuffixIndex.choose）。そのときは others に選ばなかった
-// 候補が入る（空でなければ、解決は推測）。
-func resolveInclude(included string, isSystem bool, fileDir, root, fromRel string, headerIndex headerSuffixIndex) (toRel string, others []string, ok bool) {
+// 候補が入る（空でなければ、解決は推測）。order は分かっている -I の順（IncludeOrderFor）。
+// その順で見つかれば、コンパイラと同じ選び方なので推測ではない。
+func resolveInclude(included string, isSystem bool, fileDir, root, fromRel string, headerIndex headerSuffixIndex, order []string) (toRel string, others []string, ok bool) {
 	if isSystem {
+		if p, found := headerIndex.pickByOrder(filepath.ToSlash(included), order); found {
+			return p, nil, true
+		}
 		return headerIndex.choose(filepath.ToSlash(included), fromRel)
 	}
 	toAbs := filepath.Clean(filepath.Join(fileDir, included))
@@ -355,6 +361,9 @@ func resolveInclude(included string, isSystem bool, fileDir, root, fromRel strin
 	// "..." も、同じフォルダに無ければコンパイラはインクルード用のフォルダ（-I）を探す。
 	// postgres の "storage/bufpage.h" は src/include から。ヘッダーの末尾の表で探す
 	if _, err := os.Stat(toAbs); err != nil {
+		if p, found := headerIndex.pickByOrder(filepath.ToSlash(included), order); found {
+			return p, nil, true
+		}
 		if resolved, alts, found := headerIndex.choose(filepath.ToSlash(included), fromRel); found {
 			toRel, others = resolved, alts
 		}
@@ -401,7 +410,8 @@ func IncludersGuesses(ctx context.Context, root string) (map[string][]string, er
 func IncluderGuessKey(to, from string) string { return FileKey(to) + "|" + FileKey(from) }
 
 func includersTable(ctx context.Context, root string) (includersEntry, error) {
-	gen, excl := IndexGen(root), excludeFingerprint(root)
+	gen, excl := IndexGen(root), excludeFingerprint(root)+"\x00"+includeOrderKey(root)
+	order := IncludeOrderFor(root).Dirs
 	_includersMu.Lock()
 	if e, ok := _includersCache[root]; ok && time.Now().Before(e.expiresAt) && e.gen == gen && e.excl == excl {
 		_includersMu.Unlock()
@@ -425,7 +435,7 @@ func includersTable(ctx context.Context, root string) (includersEntry, error) {
 		}
 		fromRel = filepath.ToSlash(fromRel)
 		for _, d := range ds {
-			toRel, others, ok := resolveInclude(d.Name, d.System, filepath.Dir(fromAbs), root, fromRel, headerIndex)
+			toRel, others, ok := resolveInclude(d.Name, d.System, filepath.Dir(fromAbs), root, fromRel, headerIndex, order)
 			if !ok {
 				continue
 			}

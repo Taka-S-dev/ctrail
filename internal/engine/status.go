@@ -14,12 +14,14 @@ import (
 
 // Status は索引と道具の状態。位置を答える前に「その位置を信じてよいか」を決める材料。
 type Status struct {
-	Root    string      `json:"root"`
-	Gtags   GtagsStatus `json:"gtags"`
-	Ctags   CtagsStatus `json:"ctags"`
-	Rg      bool        `json:"rg"`
-	RefMap  RefMapState `json:"refmap"`
-	Exclude []string    `json:"exclude,omitempty"`
+	Root   string      `json:"root"`
+	Gtags  GtagsStatus `json:"gtags"`
+	Ctags  CtagsStatus `json:"ctags"`
+	Rg     bool        `json:"rg"`
+	RefMap RefMapState `json:"refmap"`
+	// Include は #include <...> の探し方（-I の順）と、その出どころ
+	Include search.IncludeOrder `json:"include"`
+	Exclude []string            `json:"exclude,omitempty"`
 	// Changed は索引の後に変わったソース（どちらかの索引が古いときだけ数える）
 	Changed *ChangedSources `json:"changed,omitempty"`
 	// Coverage は status --coverage のときの、索引に入らないファイルの数え上げ
@@ -82,6 +84,7 @@ func (e *Engine) Status() Status {
 	s.Rg = err == nil
 	rm := search.RefMapStat(e.Root)
 	s.RefMap = RefMapState{Built: rm.Built, Stale: rm.Stale, IndexMB: rm.IndexMB}
+	s.Include = search.IncludeOrderFor(e.Root)
 	s.Exclude = e.excl.Patterns()
 	if s.Gtags.Stale || s.Ctags.Stale {
 		s.Changed = e.changedSources()

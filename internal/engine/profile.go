@@ -54,24 +54,27 @@ type configProfile struct {
 // defaultProfile は config.json の "profile" から作る設定（書かれていなければ nil）。
 func (e *Engine) defaultProfile() (*search.Profile, error) {
 	e.profOnce.Do(func() {
+		p := search.NewProfile()
+		// compile_commands.json の -D / -U（どの項目にも同じ値で出てくるもの）を先に入れ、
+		// config.json の "profile" で上書きできるようにする
+		if o := search.IncludeOrderFor(e.Root); o.Err == "" && len(o.Defines)+len(o.Undefs) > 0 {
+			n := p.AddFlags(o.Defines, o.Undefs, o.File)
+			p.Sources = append(p.Sources, o.File+" ("+strconv.Itoa(n)+" -D/-U common to all "+strconv.Itoa(o.Entries)+" entries)")
+		}
 		var cfg struct {
 			Profile *configProfile `json:"profile"`
 		}
-		data, err := os.ReadFile(filepath.Join(search.StateDir(e.Root), "config.json"))
-		if err != nil {
-			return
-		}
-		if err := json.Unmarshal(data, &cfg); err != nil || cfg.Profile == nil {
-			return
-		}
-		p := search.NewProfile()
-		e.profErr = e.addToProfile(p, ProfileSpec{Defines: cfg.Profile.Define, Undefs: cfg.Profile.Undef, Configs: cfg.Profile.Config})
-		if e.profErr != nil {
-			e.profErr = errors.New(".ctrail/config.json profile: " + e.profErr.Error())
-			return
+		if data, err := os.ReadFile(filepath.Join(search.StateDir(e.Root), "config.json")); err == nil {
+			if err := json.Unmarshal(data, &cfg); err == nil && cfg.Profile != nil {
+				e.profErr = e.addToProfile(p, ProfileSpec{Defines: cfg.Profile.Define, Undefs: cfg.Profile.Undef, Configs: cfg.Profile.Config})
+				if e.profErr != nil {
+					e.profErr = errors.New(".ctrail/config.json profile: " + e.profErr.Error())
+					return
+				}
+				p.Sources = append([]string{"default from .ctrail/config.json"}, p.Sources...)
+			}
 		}
 		if !p.Empty() {
-			p.Sources = append([]string{"default from .ctrail/config.json"}, p.Sources...)
 			e.defProfile = p
 		}
 	})
