@@ -30,8 +30,12 @@ const (
 // 全部の行が入っている（postgres で 2 秒）。ダンプの形は gtags の内部表現なので、読めない
 // 行は飛ばし、1 行も読めなければ gtagsDump がエラーにする。
 func RefLinesOf(ctx context.Context, root string, names map[string]bool) (map[string][]RefLine, error) {
-	type pathOf struct{ rel, abs string }
-	id2path := map[string]pathOf{}
+	type pathOf struct {
+		rel, abs string
+		checked  bool // abs を確かめたか（names の参照があるファイルだけ確かめる）
+		ok       bool
+	}
+	id2path := map[string]*pathOf{}
 	err := gtagsDump(ctx, root, "GPATH", func(l string) {
 		p := strings.Split(l, "\t")
 		if len(p) < 2 || !strings.HasPrefix(p[0], "./") {
@@ -42,17 +46,24 @@ func RefLinesOf(ctx context.Context, root string, names map[string]bool) (map[st
 			return
 		}
 		rel := strings.TrimPrefix(strings.TrimSpace(p[0]), "./")
-		// GPATH も信用できない入力。ツリーの外・UNC・../ で抜ける欄と、リンク（Windows の
-		// ジャンクションも）でツリーの外に出るものは使わない。後でファイルを開くのはここで
-		// 確かめた絶対パスだけ
-		abs, ok := TreeFilePath(root, rel)
-		if !ok || IsExcluded(abs) {
-			return
-		}
-		id2path[id] = pathOf{rel: rel, abs: abs}
+		id2path[id] = &pathOf{rel: rel}
 	})
 	if err != nil {
 		return nil, err
+	}
+	// GPATH も信用できない入力。ツリーの外・UNC・../ で抜ける欄と、リンク（Windows の
+	// ジャンクションも）でツリーの外に出るものは使わない。後でファイルを開くのはここで
+	// 確かめた絶対パスだけ。確かめるのは names の参照が出てくるファイルだけにし、
+	// フォルダの判定は控える（ファイルごとに Lstat を重ねると postgres で 5 秒かかった）
+	memo := dirVerdicts{}
+	resolve := func(po *pathOf) bool {
+		if !po.checked {
+			po.checked = true
+			if abs, ok := tagsFilePath(root, po.rel); ok && indexedFileInTreeMemo(root, abs, memo) && !IsExcluded(abs) {
+				po.abs, po.ok = abs, true
+			}
+		}
+		return po.ok
 	}
 	out := map[string][]RefLine{}
 	compact, compLine := false, false
@@ -74,7 +85,7 @@ func RefLinesOf(ctx context.Context, root string, names map[string]bool) (map[st
 			return
 		}
 		file, ok := id2path[id]
-		if !ok || total >= dumpMaxTotal {
+		if !ok || total >= dumpMaxTotal || !resolve(file) {
 			return
 		}
 		for _, n := range decodeDumpLines(rest, min(dumpMaxPerItem, dumpMaxTotal-total)) {
