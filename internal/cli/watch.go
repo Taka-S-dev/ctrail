@@ -32,6 +32,9 @@ func watchIndex(ctx context.Context, root string, w io.Writer, tty bool, o watch
 	waitStart := time.Now()
 	lastLine, shownDone := "", time.Time{}
 	width := 0
+	// 端末では、作っている間の行の頭に回る印を付ける。数字が動かない間（ctags の段や、重い
+	// ファイルを読んでいる間）も、止まっていないことが分かる
+	spin := 0
 	if tty {
 		fmt.Fprint(w, "\x1b]0;ctrail index\x07") // 窓の題名
 	}
@@ -112,7 +115,12 @@ func watchIndex(ctx context.Context, root string, w io.Writer, tty bool, o watch
 			}
 			shownDone = s.Started
 		default:
-			show(render.IndexProgress(s.Progresses()))
+			if tty {
+				show(string(spinnerFrames[spin%len(spinnerFrames)]) + " " + render.IndexProgressBar(s.Progresses()))
+				spin++
+			} else {
+				show(render.IndexProgress(s.Progresses()))
+			}
 		}
 		if !sleepCtx(ctx, poll) {
 			endLine()

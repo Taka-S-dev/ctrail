@@ -203,7 +203,16 @@ func Index(r engine.IndexResult) string {
 
 // IndexProgress は索引づくりの進み具合を 1 行にする。ps は索引ごとの最新の知らせ
 // （gtags、ctags の順）。例: "gtags 1,204/~5,310 files (22%) · ctags building · 0:41"
-func IndexProgress(ps []engine.IndexProgress) string {
+func IndexProgress(ps []engine.IndexProgress) string { return indexProgress(ps, false) }
+
+// IndexProgressBar は IndexProgress に、全体の数が分かる索引の棒グラフを付けたもの（人が
+// 端末で見る 1 行。例: "gtags [██████░░░░░░░░░░░░░░] 31% 1,204/~3,900 files · ..."）。
+func IndexProgressBar(ps []engine.IndexProgress) string { return indexProgress(ps, true) }
+
+// progressBarWidth は棒グラフの文字数。
+const progressBarWidth = 20
+
+func indexProgress(ps []engine.IndexProgress, bar bool) string {
 	if len(ps) == 0 {
 		return "starting · 0:00"
 	}
@@ -212,6 +221,14 @@ func IndexProgress(ps []engine.IndexProgress) string {
 	for _, p := range ps {
 		s := p.Index + " " + p.Phase
 		switch {
+		case bar && p.Total > 0 && !p.Final:
+			approx := ""
+			if p.Approx {
+				approx = "~"
+			}
+			pct := percent(p.Done, p.Total, p.Approx)
+			fill := pct * progressBarWidth / 100
+			s = fmt.Sprintf("%s [%s%s] %d%% %s/%s%s files", p.Index, strings.Repeat("█", fill), strings.Repeat("░", progressBarWidth-fill), pct, groupDigits(p.Done), approx, groupDigits(p.Total))
 		case p.Total > 0:
 			approx := ""
 			if p.Approx {

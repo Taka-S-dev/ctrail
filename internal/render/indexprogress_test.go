@@ -21,3 +21,14 @@ func TestIndexProgressLine(t *testing.T) {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 }
+
+// 人が端末で見る 1 行は、全体の数が分かる索引を棒グラフにする（終わった索引は文字だけ）。
+func TestIndexProgressBar(t *testing.T) {
+	got := IndexProgressBar([]engine.IndexProgress{
+		{Index: "gtags", Phase: "building", Done: 1204, Total: 3900, Approx: true, Elapsed: 41 * time.Second},
+		{Index: "ctags", Phase: "building", Elapsed: 40 * time.Second},
+	})
+	if want := "gtags [██████░░░░░░░░░░░░░░] 30% 1,204/~3,900 files · ctags building · 0:41"; got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
