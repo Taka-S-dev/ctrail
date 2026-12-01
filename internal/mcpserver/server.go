@@ -20,7 +20,7 @@ import (
 const instructions = `Reads a C/C++ tree through gtags, ctags and ripgrep. Every location is file:line relative to the root; pass paths back as they are.
 Start with status: it says whether the indexes exist and are fresh. A stale index misses code added after it was built; answers that rely on it then end with a warning, and def marks lines it had to find again (healed) or could not place (moved). Say the index is stale when you report a location.
 To understand one function, call context first: it returns the signature, the body (trimmed when long), the calls, where calls through function pointers go and the callers in one answer.
-Pick the narrowest question: logsite (log or error text to the source line that prints it; use it before grep), def (where), callers (who calls), callees (what it calls), refs (every use, for fields/globals/macros; assign=true writes, read=true reads, receiver for one receiver), path (how A reaches B; all=true for several paths), impact (what a change can reach; signature=true for what a signature change must touch), body (read one function), locks (locks taken, held at each call, left held; callers held=true for the locks held at each call of F), exits (returns, gotos, cleanup under each label and acquires a path may not release), raises (which errors a function can end in), hooks (function-pointer variables with their calls and sets), members (fields of a struct in declaration order; layout=true estimates offsets), macro (value of a #define), expand (an expression or line with its macros expanded), enum (values of an enum), value (which constant a number is), includers (what a header change reaches), unused (dead static functions; global=true for non-static ones), cycles (recursion and include cycles), hubs (most-called functions, most-included headers). format=dot|mermaid returns a graph.
+Pick the narrowest question: logsite (log or error text to the source line that prints it; use it before grep), stack (a pasted backtrace or oops to each frame's definition, with each caller-callee hop checked), def (where), callers (who calls), callees (what it calls), refs (every use, for fields/globals/macros; assign=true writes, read=true reads, receiver for one receiver), path (how A reaches B; all=true for several paths), impact (what a change can reach; signature=true for what a signature change must touch), body (read one function), locks (locks taken, held at each call, left held; callers held=true for the locks held at each call of F), exits (returns, gotos, cleanup under each label and acquires a path may not release), raises (which errors a function can end in), hooks (function-pointer variables with their calls and sets), members (fields of a struct in declaration order; layout=true estimates offsets), macro (value of a #define), expand (an expression or line with its macros expanded), enum (values of an enum), value (which constant a number is), includers (what a header change reaches), unused (dead static functions; global=true for non-static ones), cycles (recursion and include cycles), hubs (most-called functions, most-included headers). format=dot|mermaid returns a graph.
 locks, exits and raises are heuristics that read the text without compiling it: report what they flag as candidates and read the lines first.
 Nothing is compiled: calls through function pointers are followed only where the functions are stored by name or in a table of a known type, and calls built by macros with ## are not seen, so "no callers" means "no callers seen", not "unused". callees names up to 5 targets for each call through a function pointer; targets lists all the functions a member or a pointer variable (a hook) can hold, and callers on a hook variable lists the calls made through it. Rows carry when (the if/case a call runs under) and #if conditions; NAME@FILE picks one of several same-named static functions; a C++ qualified name (ns::foo, Class::method, ::foo) picks definitions by their ctags scope in def, body, callees and callers (callers then drops calls written with another scope), while refs matches only the last name (overloads, templates and operators are not told apart); impact_diff takes a whole patch.
 To evaluate #if, pass a build profile (defines, undefs, config: a .config or a header such as autoconf.h) or set a default in .ctrail/config.json: rows under a false #if are marked compiled out by the profile and only_built drops them; path never uses such calls; names the profile does not give stay unknown. Without a profile, #if is only reported, never evaluated.`
@@ -378,6 +378,12 @@ type contextIn struct {
 	Word string `json:"word,omitempty" jsonschema:"function name (NAME@FILE picks one of several)"`
 	File string `json:"file,omitempty" jsonschema:"file of the function; use with line instead of word"`
 	Line int    `json:"line,omitempty" jsonschema:"any line inside the function"`
+	JSONOpt
+}
+
+type stackIn struct {
+	Text  string `json:"text" jsonschema:"a pasted backtrace: gdb bt, AddressSanitizer/UBSan or Valgrind report, Linux oops Call Trace, WinDbg or Visual Studio call stack, addr2line -f output, or function names one per line"`
+	Order string `json:"order,omitempty" jsonschema:"inner: the list starts at the crashing function (as debuggers print); outer: it starts at the outermost caller. Default: inner for backtraces; for a list of names, the order in which more calls connect"`
 	JSONOpt
 }
 
@@ -766,6 +772,18 @@ func register(s *mcp.Server, e *engine.Engine) {
 				return nil, nil, err
 			}
 			return out(in.JSONOpt, r, func() string { return render.Logsite(r) })
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "stack", Description: "From a pasted backtrace or crash dump to the source, with each hop checked. Each frame (func+0x1c/0x40, func (args) at file:line, module!func+0x12, file:line:col) is mapped to its definition: a same-named static is picked by the frame's file or by which one the outer frame calls, and the frame's line is checked to lie inside that function. Each adjacent pair is checked against the call graph: a direct call, through a wrapper macro, through a local function pointer, through a function-pointer member or hook (targets), or through one function missing from the stack (probably inlined); otherwise NOT SEEN (inlined, a tail call, a callback stored where the text does not show, or a wrong stack). Frames marked ? in an oops are left out of the links. Ends with the links it could not connect."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in stackIn) (*mcp.CallToolResult, any, error) {
+			if in.Order != "" && in.Order != "inner" && in.Order != "outer" {
+				return nil, nil, errors.New("order must be inner or outer (or omitted)")
+			}
+			r, err := e.Stack(ctx, engine.StackOptions{Text: in.Text, Order: in.Order})
+			if err != nil {
+				return nil, nil, err
+			}
+			return outIndexed(e, in.JSONOpt, r, func() string { return render.Stack(r) })
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "unused", Description: "Static functions with no direct use found in their own file (and the .c files it #includes): candidates for dead code, handlers that were never registered, leftovers of calls removed under #if. A static function is callable only from its own translation unit, but uses the text does not show (names built with ##, a name in a string, a .c file #included elsewhere, generated code) are listed apart with maybe and a reason; a row without maybe means no use was seen, not that deleting it is proven safe. A row whose definition is under #if carries the condition (if), and compiled_out when the #if is known false (#if 0, a flag set nowhere in the tree such as NOT_USED, or off in the profile). Functions with external linkage are judged only with global=true (no use anywhere in the tree; entry points, export lists and export markers are left out, API declarations and assembly names are listed as maybe)."},

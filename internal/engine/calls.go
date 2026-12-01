@@ -858,25 +858,9 @@ func (e *Engine) resolveIndirect(ctx context.Context, absFile string, ics []Indi
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			var names []string
-			if ic.Pointer {
-				ts, _, err := e.ptrVarTargets(ctx, ic.Name, e.Root, false)
-				if err != nil {
-					return
-				}
-				for _, t := range ts {
-					names = append(names, t.Func)
-				}
-				sort.Strings(names)
-			} else {
-				t, err := e.Targets(ctx, TargetsOptions{File: rel, Line: ic.CallLine, Member: ic.Name, noDefs: true})
-				if err != nil {
-					return
-				}
-				ic.Struct, ic.Table, ic.Untyped = t.Struct, t.Table, len(t.Untyped)
-				for _, x := range t.Targets {
-					names = append(names, x.Func)
-				}
+			names, err := e.indirectTargetNames(ctx, rel, ic)
+			if err != nil {
+				return
 			}
 			ic.Resolved, ic.Total = true, len(names)
 			if len(names) > calleesTargetSample {
@@ -886,6 +870,33 @@ func (e *Engine) resolveIndirect(ctx context.Context, absFile string, ics []Indi
 		}(&ics[i])
 	}
 	wg.Wait()
+}
+
+// indirectTargetNames は関数ポインタを通す呼び出し ic（rel のファイルにある）の行き先の
+// 名前を全部返す。メンバーなら targets と同じ決め方で、関数の外の変数ならその変数への
+// 代入から。ic の Struct・Table・Untyped も埋める。
+func (e *Engine) indirectTargetNames(ctx context.Context, rel string, ic *IndirectCall) ([]string, error) {
+	var names []string
+	if ic.Pointer {
+		ts, _, err := e.ptrVarTargets(ctx, ic.Name, e.Root, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range ts {
+			names = append(names, t.Func)
+		}
+		sort.Strings(names)
+		return names, nil
+	}
+	t, err := e.Targets(ctx, TargetsOptions{File: rel, Line: ic.CallLine, Member: ic.Name, noDefs: true})
+	if err != nil {
+		return nil, err
+	}
+	ic.Struct, ic.Table, ic.Untyped = t.Struct, t.Table, len(t.Untyped)
+	for _, x := range t.Targets {
+		names = append(names, x.Func)
+	}
+	return names, nil
 }
 
 // enrichCallee は呼び出し先の名前に定義と判定を付ける。

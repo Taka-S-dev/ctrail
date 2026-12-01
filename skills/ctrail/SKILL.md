@@ -44,6 +44,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | Question | Command |
 |---|---|
 | Which line printed this log / error text? | `logsite "TEXT"` — paste the line as it is, before any grep |
+| A crash came with a backtrace / oops | `stack` with the trace on stdin (or as one argument) — each frame's definition and whether each frame calls the next |
 | Everything needed to read `F` | `context F` |
 | Where is `F` defined? | `def F` (several at once: `def A B C`; `--info` adds signature and comment) |
 | What does `x` mean on this line? | `def x --at FILE:LINE` (a parameter or local there wins) |
@@ -171,6 +172,14 @@ When the report has a log or error message, start with `logsite "TEXT"`, not gre
 the lines that print it, best first, each with its function, the `when` conditions and `#if`.
 Many places tied for the best score mean the same text is printed from several sites: ask for
 the lines logged with it (detail, context) and run `logsite` on those, or narrow with `--dir`.
+
+When the report has a backtrace (gdb `bt`, a sanitizer report, a kernel oops, a Windows call
+stack), paste it into `stack` first. Each frame is mapped to its definition (a same-named
+static is picked by the frame's file or by the caller), and each hop is marked `direct call`,
+`through macro`, `through pointer ->m`, `through G` (G is not in the stack: probably inlined)
+or `NOT SEEN`. A NOT SEEN hop is where to look: an inlined or tail call, a callback stored
+where the text does not show, or a stack from another build. Frames marked `?` in an oops are
+left out of the links.
 
 1. `context F` for the function in the report (or `def` + `body`).
 2. Follow the `*` callees with `context` or `body`; for a call through a function pointer,

@@ -199,6 +199,7 @@ func TestTools(t *testing.T) {
 		{"context", map[string]any{"word": "a_read"}, []string{"helper"}},
 		{"unused", map[string]any{}, nil},
 		{"logsite", map[string]any{"text": `could not open file "base/1/1259": No such file or directory`}, []string{"log.c:4", "[report@1]", "log_error", "whole format", "[when if fd < 0]"}},
+		{"stack", map[string]any{"text": "helper a_read run"}, []string{"<- #1 a_read: direct call", "<- #2 run: through pointer ->read"}},
 		{"members", map[string]any{"type": "ops"}, []string{"read"}},
 		{"typeof", map[string]any{"file": "a.c", "line": 29, "expr": "o"}, []string{"ops"}},
 		{"targets", map[string]any{"member": "read", "type": "ops"}, []string{"a_read"}},

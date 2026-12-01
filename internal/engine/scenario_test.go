@@ -999,6 +999,9 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 		}
 		return r.Hits[0].File, nil
 	}
+	if run, ok := extraScenarioCases[c.query]; ok {
+		return run(e, c)
+	}
 	return "", os.ErrInvalid
 }
 

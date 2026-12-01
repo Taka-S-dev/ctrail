@@ -133,7 +133,7 @@ var usesIndex = map[string]bool{
 	"def": true, "refs": true, "callers": true, "callees": true,
 	"path": true, "impact": true, "body": true, "states": true,
 	"members": true, "typeof": true, "targets": true, "macro": true, "expand": true, "context": true,
-	"enum": true, "value": true, "raises": true, "exits": true,
+	"enum": true, "value": true, "raises": true, "exits": true, "stack": true,
 }
 
 func init() {
@@ -155,6 +155,7 @@ func init() {
 		{"exits", "NAME|FILE:LINE [--pair ACQ:REL[,..]]", "every return and goto of a function with its condition, the cleanup under each label, and acquires a path may not release", cmdExits},
 		{"symbols", "FILE", "outline of a file: its functions with their lines", cmdSymbols},
 		{"read", "FILE[:START[-END]]", "read part of a file (SJIS / EUC-JP decoded)", cmdRead},
+		{"stack", "[TEXT|NAME...] [--order inner|outer]", "from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg/Visual Studio, addr2line, or names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next", cmdStack},
 		{"logsite", "\"TEXT\" [--dir D] [--limit N]", "from a pasted log line, error message or format string to the source lines that print it", cmdLogsite},
 		{"ifdef", "FILE:LINE", "the #if / #ifdef blocks around a line", cmdIfdef},
 		{"states", "VAR [--dir D] [--glob G] [--type T] [--format dot|mermaid]", "a state variable as a transition table", cmdStates},

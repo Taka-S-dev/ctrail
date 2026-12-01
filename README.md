@@ -80,6 +80,7 @@ ctrail impact hand_state
 | `symbols FILE` | the functions in a file with their line ranges, then its structs, typedefs, macros, globals and prototypes |
 | `read FILE[:START[-END]]` | lines of a file, decoded |
 | `logsite "TEXT"` | from a pasted log line, error message or format string to the source lines that print it, best first |
+| `stack [TEXT]` | from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg / Visual Studio, addr2line, or plain names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next: directly, through a wrapper macro, a function pointer, or a function missing from the stack (probably inlined); the links it cannot connect are listed at the end |
 | `ifdef FILE:LINE` | the `#if` blocks around a line; with a build profile, whether each one is on, off or not decided |
 | `states VAR` | a state variable as a transition table (`--type T` for one struct's member) |
 | `members TYPE` | the members of a struct or union in declaration order, typedefs followed, with their `#if`, bit widths and array sizes; `--layout` estimates each member's offset and size (`--abi lp64\|ilp32\|llp64`) |
@@ -250,6 +251,10 @@ comes back as a tool error, not as an empty answer.
 - `logsite` matches the fixed parts of a log text against the format strings in the source;
   it does not run the program. When many places print the same text, it says so and asks
   for more of the log.
+- `stack` reads names, files and lines from the trace; it does not read addresses, symbols
+  or debug info, so a frame with only an address stays unnamed. `NOT SEEN` means no call was
+  found in the text, not that the stack is wrong: inlined functions, tail calls and
+  callbacks stored where the text does not show all look like that.
 - `enum` and `value` need the ctags index. ctags stores no value for a `#define`, so without
   `--prefix`, `value` matches only `#define`s written as a plain number.
 - ctags and gtags index a function whose return type is a type-making macro
