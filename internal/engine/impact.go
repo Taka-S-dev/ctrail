@@ -45,7 +45,6 @@ type ImpactFunc struct {
 	Cond  *Cond `json:"cond,omitempty"` // 呼び出し（使用）の行を囲む #if
 	// Slot は、Table のとき、関数が入っている構造体の型とメンバー
 	Slot *Slot `json:"slot,omitempty"`
-	slot *Slot // 次の段で、表のメンバーを通して呼ぶ所を引くため（Slot と同じ）
 	// PointerOnly は呼び出し元が関数ポインタの登録しか見つからないこと。
 	// 直接の呼び出しは無いので、ここから先は表を通した呼び出しを手で追う
 	PointerOnly bool `json:"pointer_only,omitempty"`
@@ -93,8 +92,10 @@ type ImpactResult struct {
 	// Dropped は名前は合うが、別のファイルにある同名の定義（static）に届く呼び出しとして外した数
 	Dropped int `json:"dropped,omitempty"`
 	// CompiledOut はビルドの設定で切れているとして落とした行の数（only-built）
-	CompiledOut int    `json:"compiled_out,omitempty"`
-	Hint        string `json:"hint,omitempty"`
+	CompiledOut int `json:"compiled_out,omitempty"`
+	// MemberUnsure は表のメンバーを通す呼び出しのうち、受け手の型が読めずに辿らなかった数
+	MemberUnsure int    `json:"member_unsure,omitempty"`
+	Hint         string `json:"hint,omitempty"`
 }
 
 // Impact は名前を変えたときに影響が届きうる関数を、段ごとに並べる。
@@ -151,6 +152,7 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 		regSeen[key] = true
 		res.Registrations = append(res.Registrations, Registration{Name: name, File: e.Rel(s.File), Line: s.CallLine, Text: strings.TrimSpace(s.Text)})
 	}
+	tw := newTableWalk(e, o.Dir, visited, addReg)
 
 	// 1段目: 直接の利用者
 	if isFunc || len(def.Hits) == 0 {
@@ -172,7 +174,7 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 			}
 		}
 		res.Truncated = res.Truncated || truncated
-		level = e.impactFromSites(word, sites, false, visited, addReg)
+		level = tw.fromSites(word, sites, false)
 	} else {
 		// 関数名だけでまとめると、別のファイルの同名関数が1つに潰れる。
 		// 参照を直接引いて (関数, ファイル) ごとに数える
@@ -229,6 +231,11 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 			level = append(level, ImpactFunc{Func: s.Func, File: e.Rel(s.File), Line: s.Line, Via: word, CallLine: s.CallLine, Uses: 1, Table: s.Table})
 		}
 	}
+	lookCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	// 表は呼ばれる物ではないので段に数えない。表に届いたら同じ段の中で、表を名前で使う所と
+	// 表のメンバーを通して呼ぶ所まで進める
+	level = tw.expand(lookCtx, level)
 	sortImpact(level)
 	stopped := ""
 	if len(level) > limit {
@@ -242,15 +249,28 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 	if stopped != "" {
 		depth = 1
 	}
-	lookCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
 	for d := 2; d <= depth && len(level) > 0; d++ {
 		// 1段ぶんの呼び出し元をまとめて並列に引く（1照会に数百 ms かかる）。
 		// まとめるのは元の順で行い、結果の並びを毎回同じにする
-		found := e.callerSitesMany(lookCtx, level, o.Dir)
+		// 表はもう同じ段の中で辿ってあるので、ここでは関数だけを引く
+		var ask []ImpactFunc
+		var at []int
+		for i := range level {
+			if !level[i].Table {
+				ask = append(ask, level[i])
+				at = append(at, i)
+			}
+		}
+		found := make([]siteLookup, len(level))
+		for k, fs := range e.callerSitesMany(lookCtx, ask, o.Dir) {
+			found[at[k]] = fs
+		}
 		var next []ImpactFunc
 		for i := range level {
-			if res.Total >= limit {
+			if level[i].Table {
+				continue
+			}
+			if res.Total+len(next) >= limit {
 				res.Truncated, stopped = true, fmt.Sprintf("reached --limit %d functions", limit)
 				break
 			}
@@ -266,9 +286,8 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 			sites := fs.sites
 			res.Truncated = res.Truncated || fs.truncated
 			res.Dropped += fs.dropped
-			if len(sites) == 0 && len(fs.member) == 0 {
-				// 表は呼ばれる物ではないので、使っている所が無くても入口ではない
-				f.Entry = !f.Table
+			if len(sites) == 0 {
+				f.Entry = true
 				continue
 			}
 			direct := false
@@ -278,23 +297,16 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 					break
 				}
 			}
-			f.PointerOnly = !direct && !f.Table
-			got := e.impactFromSites(f.Func, sites, f.Table, visited, addReg)
-			// 表のメンバーを通した呼び出しは辿っている（登録の一覧には出さない）
-			if f.slot != nil {
-				for _, g := range e.impactFromSites(f.Func, fs.member, true, visited, addReg) {
-					g.How = "calls ->" + f.slot.Member + " of"
-					got = append(got, g)
-				}
-			}
-			// 呼び出し元の多い関数 1 つで上限を大きく越えないよう、ここでも切る
-			if room := limit - res.Total; len(got) > room {
-				got = got[:room]
-				res.Truncated, stopped = true, fmt.Sprintf("reached --limit %d functions", limit)
-			}
-			res.Total += len(got)
-			next = append(next, got...)
+			f.PointerOnly = !direct
+			next = append(next, tw.fromSites(f.Func, sites, false)...)
 		}
+		next = tw.expand(lookCtx, next)
+		// 呼び出し元の多い関数 1 つで上限を大きく越えないよう、ここでも切る
+		if room := limit - res.Total; len(next) > room {
+			next = next[:max(room, 0)]
+			res.Truncated, stopped = true, fmt.Sprintf("reached --limit %d functions", limit)
+		}
+		res.Total += len(next)
 		if res.Truncated {
 			if len(next) > 0 {
 				sortImpact(next)
@@ -308,6 +320,12 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 		sortImpact(next)
 		res.Levels = append(res.Levels, ImpactLevel{Depth: d, Funcs: next})
 		level = res.Levels[len(res.Levels)-1].Funcs
+	}
+
+	res.Truncated = res.Truncated || tw.truncated
+	res.Dropped += tw.dropped
+	for _, n := range tw.unsure {
+		res.MemberUnsure += n
 	}
 
 	// 入口と、ディレクトリごとの数
@@ -363,9 +381,7 @@ func (r ImpactResult) Tables() int {
 }
 
 type siteLookup struct {
-	sites []search.CallSite
-	// member は表のメンバーを通して呼んでいる所（表を名前で使う所とは分けて持つ）
-	member    []search.CallSite
+	sites     []search.CallSite
 	truncated bool
 	dropped   int
 	err       error
@@ -394,41 +410,98 @@ func (e *Engine) callerSitesMany(ctx context.Context, fs []ImpactFunc, dir strin
 			}
 			// 上の段の関数は、見つけたファイルで定義されている。同名の static を混ぜない
 			sites, _, truncated, dropped, err := e.callerSitesOf(ctx, fs[i].Func, fs[i].File, dir, "")
-			// 表なら、表のメンバーを通して呼んでいる所も（その表の中身を呼びうる所）
-			var member []search.CallSite
-			if err == nil && fs[i].Table && fs[i].slot != nil {
-				member, _ = e.memberCallSites(ctx, *fs[i].slot, fs[i].Func)
-				member = e.dropCompiledOut(ctx, member)
-			}
-			out[i] = siteLookup{sites: sites, member: member, truncated: truncated, dropped: dropped, err: err}
+			out[i] = siteLookup{sites: sites, truncated: truncated, dropped: dropped, err: err}
 		}(i)
 	}
 	wg.Wait()
 	return out
 }
 
-// impactFromSites は呼び出し元の一覧から、まだ見ていない関数を1段分にする。
+// tableWalk は impact の 1 回の問い合わせの中で、関数ポインタの表を辿った跡を持つ。
+//
+// 表は 1 つの行として段に出すが、同じ表に別のメンバーから届くこともある
+// （heap_insert は .tuple_insert と .tuple_insert_speculative の 2 つに入っている）。
+// 表の行を (名前, ファイル) で 1 つにまとめても、届いたメンバーは全部控え、それぞれの
+// メンバーを通して呼ぶ所を辿る。表は呼ばれる物ではないので段には数えず、表に届いた段の
+// 中で、表を名前で使う所とメンバーを通して呼ぶ所まで進める。
+type tableWalk struct {
+	e       *Engine
+	dir     string
+	visited map[string]bool
+	addReg  func(string, search.CallSite)
+	// pending はまだ辿っていない (表, メンバー)
+	pending []tableSlotHit
+	// named は名前で使う所をもう引いた表、slotDone はもう辿った (表, メンバー)
+	named    map[string]bool
+	slotDone map[string]bool
+	// members はメンバーを通して呼ぶ所の検索（型とメンバーと表ごと。受け手が別の表
+	// そのものの呼び出しは表ごとに外す）
+	members map[memberKey]memberLookup
+	// unsure は受け手の型が読めなかった呼び出しの数（型とメンバーごと。表を問わず同じ数）
+	unsure map[Slot]int
+
+	truncated bool
+	dropped   int
+}
+
+type memberKey struct {
+	slot  Slot
+	table string
+}
+
+type tableSlotHit struct {
+	table string // 表の名前
+	file  string // 表のあるファイル（root からの相対）
+	slot  Slot
+}
+
+type memberLookup struct {
+	sites  []search.CallSite
+	unsure int
+}
+
+// tableWalkRounds は表から表へ（表を要素に持つ表）進む回数の上限。
+const tableWalkRounds = 4
+
+func newTableWalk(e *Engine, dir string, visited map[string]bool, addReg func(string, search.CallSite)) *tableWalk {
+	return &tableWalk{e: e, dir: dir, visited: visited, addReg: addReg,
+		named: map[string]bool{}, slotDone: map[string]bool{}, members: map[memberKey]memberLookup{}, unsure: map[Slot]int{}}
+}
+
+// fromSites は呼び出し元の一覧から、まだ見ていない関数を1段分にする。
 // 関数の外の登録（関数ポインタの表）は addReg に回す。viaTable は via が関数ポインタの
 // 表であること。表を名前で使う所（`OSSL_NELEM(ext_defs)`）はそのまま段として辿って
 // いるので、「辿っていない登録」には数えない。
-func (e *Engine) impactFromSites(via string, sites []search.CallSite, viaTable bool, visited map[string]bool, addReg func(string, search.CallSite)) []ImpactFunc {
+// 表に入っている所は、表をもう見ていても、入っているメンバーを控える（expand で辿る）。
+func (w *tableWalk) fromSites(via string, sites []search.CallSite, viaTable bool) []ImpactFunc {
+	e := w.e
 	var out []ImpactFunc
 	for _, s := range sites {
 		if s.Func == "" {
 			if !viaTable {
-				addReg(via, s)
+				w.addReg(via, s)
 			}
 			continue
 		}
 		// 表に入っている分は段の中に表として出すので、登録の一覧には重ねない
 		if s.Indirect && !s.Table && !viaTable {
-			addReg(via, s)
+			w.addReg(via, s)
+		}
+		var slots []Slot
+		if s.Table && !viaTable {
+			// 表の中の via のある行（同じ表に何度も入っていれば、その行ごと）のメンバー
+			for _, l := range append([]int{s.CallLine}, s.More...) {
+				if slot, ok := e.tableSlot(s.File, s.Line, l, via); ok {
+					slots = append(slots, slot)
+					w.pending = append(w.pending, tableSlotHit{table: s.Func, file: e.Rel(s.File), slot: slot})
+				}
+			}
 		}
 		key := s.Func + "@" + e.Rel(s.File)
-		if visited[key] {
+		if w.visited[key] {
 			continue
 		}
-		visited[key] = true
+		w.visited[key] = true
 		f := ImpactFunc{Func: s.Func, File: e.Rel(s.File), Line: s.Line, Via: via, CallLine: s.CallLine, Table: s.Table}
 		switch {
 		case viaTable && !s.Table:
@@ -437,14 +510,103 @@ func (e *Engine) impactFromSites(via string, sites []search.CallSite, viaTable b
 		case s.Indirect && !s.Table:
 			f.How = useVerb(e.codeLine(s.File, s.CallLine, s.Text), via)
 		}
-		if s.Table {
-			if slot, ok := e.tableSlot(s.File, s.Line, s.CallLine, via); ok {
-				f.Slot, f.slot = &slot, &slot
-			}
+		if len(slots) > 0 {
+			f.Slot = &slots[0]
 		}
 		out = append(out, f)
 	}
 	return out
+}
+
+// expand は段 level の中の表を、同じ段の中で辿る: 新しく出た表は名前で使う所を、
+// 控えたメンバーはそのメンバーを通して呼ぶ所を引き、届いた関数を段に足す。
+func (w *tableWalk) expand(ctx context.Context, level []ImpactFunc) []ImpactFunc {
+	type job struct {
+		table ImpactFunc   // 名前で使う所を引く表
+		hit   tableSlotHit // メンバーを通して呼ぶ所を引く (表, メンバー)
+		named bool
+	}
+	for round := 0; round < tableWalkRounds; round++ {
+		var jobs []job
+		for _, f := range level {
+			k := f.Func + "@" + f.File
+			if f.Table && !w.named[k] {
+				w.named[k] = true
+				jobs = append(jobs, job{table: f, named: true})
+			}
+		}
+		for _, h := range w.pending {
+			k := h.table + "@" + h.file + "|" + h.slot.Struct + "." + h.slot.Member
+			if !w.slotDone[k] {
+				w.slotDone[k] = true
+				jobs = append(jobs, job{hit: h})
+			}
+		}
+		w.pending = nil
+		if len(jobs) == 0 || ctx.Err() != nil {
+			if len(jobs) > 0 {
+				w.truncated = true
+			}
+			break
+		}
+		// 検索は並列に。メンバーの検索は型とメンバーで同じなら 1 回にまとめる
+		named := make([]siteLookup, len(jobs))
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		asked := map[memberKey]bool{}
+		for i, j := range jobs {
+			if !j.named {
+				mk := memberKey{j.hit.slot, j.hit.table}
+				if _, ok := w.members[mk]; !ok && !asked[mk] {
+					asked[mk] = true
+					wg.Add(1)
+					go func(mk memberKey) {
+						defer wg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
+						ms, unsure := w.e.memberCallSites(ctx, mk.slot, mk.table)
+						ms = w.e.dropCompiledOut(ctx, ms)
+						mu.Lock()
+						w.members[mk] = memberLookup{sites: ms, unsure: unsure}
+						mu.Unlock()
+					}(mk)
+				}
+				continue
+			}
+			wg.Add(1)
+			go func(i int, t ImpactFunc) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				sites, _, truncated, dropped, err := w.e.callerSitesOf(ctx, t.Func, t.File, w.dir, "")
+				named[i] = siteLookup{sites: sites, truncated: truncated, dropped: dropped, err: err}
+			}(i, j.table)
+		}
+		wg.Wait()
+		for i, j := range jobs {
+			if j.named {
+				r := named[i]
+				if r.err != nil {
+					w.truncated = true
+					continue
+				}
+				w.truncated = w.truncated || r.truncated
+				w.dropped += r.dropped
+				level = append(level, w.fromSites(j.table.Func, r.sites, true)...)
+				continue
+			}
+			m := w.members[memberKey{j.hit.slot, j.hit.table}]
+			w.unsure[j.hit.slot] = m.unsure
+			// メンバーの検索は表を問わないので、受け手が別の表そのものなら外してある
+			// （memberCallSites）。表の名前を via にして、どのメンバーかを How に書く
+			for _, g := range w.fromSites(j.hit.table, m.sites, true) {
+				g.How = "calls ->" + j.hit.slot.Member + " of"
+				level = append(level, g)
+			}
+		}
+	}
+	return level
 }
 
 func sortImpact(fs []ImpactFunc) {

@@ -987,6 +987,9 @@ func Impact(r engine.ImpactResult) string {
 	if r.Dropped > 0 {
 		b.line("left out %d call(s) that reach another definition of the same name (a static function in another file)", r.Dropped)
 	}
+	if r.MemberUnsure > 0 {
+		b.line("not followed: %d call(s) through a table member whose receiver type could not be read (they may reach the table)", r.MemberUnsure)
+	}
 	if len(r.Registrations) > 0 {
 		b.line("passed through function pointers (callers through them are not followed):")
 		for _, g := range r.Registrations {

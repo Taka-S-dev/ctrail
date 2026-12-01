@@ -216,7 +216,8 @@ left out of the links.
 2. Read the levels from the top: depth 1 is what touches `X` directly. Rows carry the `when`
    and `#if` markers above.
 3. A function in a pointer table is followed through the table's member to the code calling
-   through it. `[called only through pointers]` marks a function with no direct callers.
+   through it, for every member that holds it; the table does not take a level of its own.
+   `[called only through pointers]` marks a function with no direct callers.
 4. `entries` are functions nothing calls within reach: public API, callbacks or `main`.
 5. For a header, a macro or a struct layout, `includers FILE` gives the source files that
    recompile, which bounds what can change even where calls are not visible.
