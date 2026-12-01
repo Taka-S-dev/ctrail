@@ -88,7 +88,7 @@ func outIndexed(e *engine.Engine, o JSONOpt, v any, draw func() string) (*mcp.Ca
 	if err := render.CheckMaxChars(o.MaxChars); err != nil {
 		return nil, nil, err
 	}
-	w := e.StaleWarning()
+	w := e.AnswerWarning(v)
 	r, sc, err := fitOut(reserveFor(o, w), v, draw)
 	if err != nil || r == nil {
 		return r, sc, err
@@ -165,7 +165,7 @@ func outGraph(e *engine.Engine, o JSONOpt, g GraphOpt, v any, draw func() string
 	}
 	r := text(graph(g.Format))
 	if e != nil {
-		if w := e.StaleWarning(); w != "" {
+		if w := e.AnswerWarning(v); w != "" {
 			r.Content = append(r.Content, &mcp.TextContent{Text: w})
 		}
 	}

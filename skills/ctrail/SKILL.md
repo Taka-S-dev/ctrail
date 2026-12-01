@@ -27,7 +27,9 @@ object). `def` matches index lines against the current files: `healed` means the
 and was found again by its text; `moved?` means it no longer matches and could not be
 placed, so read around it before trusting it. `body`, `context` and `callees` look a moved
 function up again by name in its file, and fail asking for an index update rather than read
-a different function.
+a different function. When files in the answer changed after indexing, the warning names
+them: re-read those files (or update the index) and trust the rest; when it says the files
+in the answer have not changed, the stale part of the tree is elsewhere.
 
 To understand one function, start with `context F`: signature and comment, the body (long
 ones keep the head and the lines with calls and returns, and name the left-out ranges), the

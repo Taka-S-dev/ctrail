@@ -152,6 +152,7 @@ func Status(s engine.Status) string {
 	if len(s.Exclude) > 0 {
 		b.line("exclude %s", strings.Join(s.Exclude, ", "))
 	}
+	statusExtras(&b, s)
 	for _, h := range s.Hints {
 		b.line("- %s", h)
 	}

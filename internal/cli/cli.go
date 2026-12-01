@@ -79,24 +79,25 @@ func (c *call) emit(v any, text func() string) error {
 		// 注意は JSON の本体にも "warnings" で入れる（オブジェクトのときだけ。配列の答えは
 		// 形を変えない）。stderr にも今までどおり出す
 		out := b.Bytes()
-		if w := c.indexWarning(); w != "" {
+		if w := c.indexWarning(v); w != "" {
 			out, _ = render.AddJSONWarnings(out, []string{w})
 		}
 		_, err := c.out.Write(out)
 		return err
 	}
-	w := c.indexWarning()
+	w := c.indexWarning(v)
 	c.warned = c.warned || w != ""
 	_, err := io.WriteString(c.out, fitWithWarning(text(), w, *c.maxChars))
 	return err
 }
 
 // indexWarning は、このコマンドの答えが索引に頼り、索引が古いときの注意（まだ出していなければ）。
-func (c *call) indexWarning() string {
+// 答え v に出たファイルが索引の後に変わっていれば、そのファイルを名前で言う。
+func (c *call) indexWarning(v any) string {
 	if !usesIndex[c.name] || c.eng == nil || c.warned {
 		return ""
 	}
-	return c.eng.StaleWarning()
+	return c.eng.AnswerWarning(v)
 }
 
 // fitWithWarning は、索引が古いことの注意 w を答えの終わりの行にしてから max に収める。

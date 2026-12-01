@@ -14,14 +14,16 @@ import (
 
 // Status は索引と道具の状態。位置を答える前に「その位置を信じてよいか」を決める材料。
 type Status struct {
-	Root    string        `json:"root"`
-	Gtags   GtagsStatus   `json:"gtags"`
-	Ctags   CtagsStatus   `json:"ctags"`
-	Rg      bool          `json:"rg"`
-	RefMap  RefMapState   `json:"refmap"`
-	Exclude []string      `json:"exclude,omitempty"`
-	Hints   []string      `json:"hints,omitempty"`
-	Elapsed time.Duration `json:"-"`
+	Root    string      `json:"root"`
+	Gtags   GtagsStatus `json:"gtags"`
+	Ctags   CtagsStatus `json:"ctags"`
+	Rg      bool        `json:"rg"`
+	RefMap  RefMapState `json:"refmap"`
+	Exclude []string    `json:"exclude,omitempty"`
+	// Changed は索引の後に変わったソース（どちらかの索引が古いときだけ数える）
+	Changed *ChangedSources `json:"changed,omitempty"`
+	Hints   []string        `json:"hints,omitempty"`
+	Elapsed time.Duration   `json:"-"`
 }
 
 // Freshness は "fresh" / "stale" / "unknown"（確かめられなかった）。索引が無ければ空。
@@ -79,6 +81,9 @@ func (e *Engine) Status() Status {
 	rm := search.RefMapStat(e.Root)
 	s.RefMap = RefMapState{Built: rm.Built, Stale: rm.Stale, EstimateS: rm.EstimateS}
 	s.Exclude = e.excl.Patterns()
+	if s.Gtags.Stale || s.Ctags.Stale {
+		s.Changed = e.changedSources()
+	}
 
 	switch {
 	case !s.Rg:

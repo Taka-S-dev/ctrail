@@ -264,7 +264,10 @@ comes back as a tool error, not as an empty answer.
   `def` and the caller and reference lists match index lines against the current files
   and move them when the line is found again (`healed`), and answers that rely on the
   index end with a warning while it is stale, naming the gtags or the ctags index (`status`
-  reports `freshness` for each: fresh, stale or unknown). When the line no longer holds the
+  reports `freshness` for each: fresh, stale or unknown, and lists the source files changed
+  since indexing). When files cited in an answer changed after indexing, the warning names
+  them ("2 of the 14 files in this answer changed ...: net/rx.c, app/main.c") and says the
+  rest are as indexed; when none of them changed, it says so. When the line no longer holds the
   function, `body`, `context` and `callees` look it up again by name in its file, and fail
   with a request to update the index rather than read another function. Code added after
   indexing still needs `ctrail index --update`.

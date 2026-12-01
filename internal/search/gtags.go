@@ -102,27 +102,13 @@ func gtagsSourcesNewerThanIndex(dir string) (newer, ok bool) {
 func sourcesNewerThan(dir string, times []time.Time) ([]bool, bool) {
 	newer := make([]bool, len(times))
 	left := len(times)
-	readable := true
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if path == dir {
-				readable = false
-				return filepath.SkipAll
-			}
-			return nil
-		}
-		if d.IsDir() {
-			if path != dir && (staleSkipDirs[d.Name()] || strings.HasPrefix(d.Name(), ".") || IsExcludedDir(path)) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+	readable := WalkTreeFiles(dir, func(path string, d fs.DirEntry) bool {
 		if !CountsForStaleness(path) {
-			return nil
+			return true
 		}
 		fi, ferr := d.Info()
 		if ferr != nil {
-			return nil
+			return true
 		}
 		mt := fi.ModTime()
 		for k, t := range times {
@@ -132,10 +118,7 @@ func sourcesNewerThan(dir string, times []time.Time) ([]bool, bool) {
 			newer[k] = true
 			left--
 		}
-		if left == 0 {
-			return filepath.SkipAll
-		}
-		return nil
+		return left > 0
 	})
 	return newer, readable
 }

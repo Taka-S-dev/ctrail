@@ -25,7 +25,7 @@ func (c *call) emitGraph(format string, v any, text func() string, graph func(st
 		return errors.New("--format and --json do not go together: pick one")
 	}
 	// 索引の注意はグラフのコメント行にする（後ろに素の行を足すと描けなくなる）
-	w := c.indexWarning()
+	w := c.indexWarning(v)
 	c.warned = c.warned || w != ""
 	_, err := io.WriteString(c.out, graph(format)+render.GraphComment(format, w))
 	return err
