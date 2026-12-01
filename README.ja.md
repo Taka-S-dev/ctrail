@@ -89,7 +89,7 @@ ctrail impact hand_state
 | `macro NAME...` | `#define` の整数の値と、途中で使ったマクロ。関数形式のマクロは引数と本体を出す |
 | `expand EXPR\|FILE:LINE` | 式か、行の文のマクロを、プリプロセッサと同じやり方で展開する（`--steps` で 1 段ずつ、`--use NAME=FILE[:LINE]` で複数の `#define` から 1 つを選ぶ）。`macro --expand` でも同じ |
 | `enum TYPE\|MEMBER` | enum のメンバーと値、`#if` の条件、コメント |
-| `value N` | N と等しい enum のメンバーと `#define`（`--prefix TLS_ST_` で 1 つの仲間に絞る） |
+| `value N` | N と等しい enum のメンバーと `#define`（`--prefix TLS_ST_` で 1 つの仲間に絞る）。`--bits` で N をフラグとして読み、N を作る 1 ビットの定数（`value 0x403 --bits --prefix O_` なら `O_WRONLY \| O_RDWR \| O_APPEND`）、収まる 2 ビット以上の定数、埋まらないビットを返す |
 | `includes FILE` / `includers FILE` | ファイルが `#include` しているもの／それを `#include` しているもの。ヘッダーを変えたときに届くソースまで（`includers` は `--depth N` が無ければ新しいファイルが出なくなるまで辿ります。`--sources` でソースファイルだけ、`--dir D` で D の下だけを並べ、`--count` で数だけを出します） |
 | `unused [DIR\|FILE]` | 自分のファイルの中で使われていない static 関数（消し忘れ、登録し忘れのハンドラー）。`--global` で、ツリーのどこからも使われていない static でない関数 |
 | `cycles [DIR\|FILE]` | 再帰（自分や互いを呼び合う関数）を呼び出しの行と一緒に。`--includes` で `#include` の輪 |

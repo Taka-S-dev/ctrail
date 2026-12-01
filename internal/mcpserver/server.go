@@ -466,6 +466,7 @@ type valueIn struct {
 	Value  string `json:"value" jsonschema:"the number to look up: decimal, 0x hex or negative (as a log prints it)"`
 	Prefix string `json:"prefix,omitempty" jsonschema:"only names starting with this (SSL_R_, TLS_ST_); also follows more values written as expressions"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"most matches to list (default 100)"`
+	Bits   bool   `json:"bits,omitempty" jsonschema:"read the value as flags: the single-bit constants whose bits make it up (with prefix, one family such as O_ or GFP_), and the bits left over"`
 	ProfileMarkOpt
 	JSONOpt
 }
@@ -966,13 +967,13 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outIndexed(e, in.JSONOpt, r, func() string { return render.Enum(r) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "value", Description: "Which enum members and #defines equal a number, for a value seen in a log or a debugger (state=7, reason 0x10f). Each match has its file:line and its family (the enum, or the common name prefix of the #defines around it). Pass prefix to keep one family (SSL_R_, TLS_ST_); it is also faster and follows more values written as expressions."},
+	mcp.AddTool(s, &mcp.Tool{Name: "value", Description: "Which enum members and #defines equal a number, for a value seen in a log or a debugger (state=7, reason 0x10f). Each match has its file:line and its family (the enum, or the common name prefix of the #defines around it). Pass prefix to keep one family (SSL_R_, TLS_ST_); it is also faster and follows more values written as expressions. bits=true reads the value as flags: the single-bit constants that make it up, masks that fit, and the bits left over."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in valueIn) (*mcp.CallToolResult, any, error) {
 			ctx, err := e.WithProfile(ctx, in.ProfileMarkOpt.spec())
 			if err != nil {
 				return nil, nil, err
 			}
-			r, err := e.Values(ctx, in.Value, in.Prefix, in.Limit)
+			r, err := e.ValuesWith(ctx, engine.ValueOptions{Value: in.Value, Prefix: in.Prefix, Limit: in.Limit, Bits: in.Bits})
 			if err != nil {
 				return nil, nil, err
 			}

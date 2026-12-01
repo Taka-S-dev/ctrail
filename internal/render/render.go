@@ -1705,6 +1705,40 @@ func Values(r engine.ValueResult) string {
 	if r.Prefix != "" {
 		head += ", names starting with " + r.Prefix
 	}
+	if bs := r.Bits; bs != nil {
+		var names []string
+		for _, p := range bs.Parts {
+			names = append(names, p.Name)
+		}
+		if bs.Remainder != "" {
+			names = append(names, bs.Remainder)
+		}
+		fam := ""
+		if bs.Family != "" {
+			fam = " (" + bs.Family + ")"
+		}
+		b.line("%s as bits: %s%s", head, strings.Join(names, " | "), fam)
+		for _, p := range bs.Parts {
+			row := fmt.Sprintf("  %-8s %s  %s", p.Value, p.Name, loc(p.File, p.Line))
+			if n := len(p.Aliases); n > 0 {
+				as := p.Aliases
+				if n > 5 {
+					as = append(as[:5:5], "+"+strconv.Itoa(n-5)+" more")
+				}
+				row += "  (same value: " + strings.Join(as, ", ") + ")"
+			}
+			b.line("%s", row)
+		}
+		if bs.Remainder != "" {
+			b.line("  %-8s (no single-bit constant%s)", bs.Remainder, fam)
+		}
+		for _, m := range bs.Masks {
+			b.line("  mask %s = %s fits inside  %s", m.Name, m.Value, loc(m.File, m.Line))
+		}
+		for _, o := range bs.Others {
+			b.line("  other family: %s", o)
+		}
+	}
 	b.line("%s: %d match(es) among %d constants with a known value", head, len(r.Hits), r.Checked)
 	for _, h := range r.Hits {
 		row := fmt.Sprintf("  %s %s  %s", h.Kind, h.Name, loc(h.File, h.Line))

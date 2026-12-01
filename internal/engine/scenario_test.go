@@ -60,6 +60,8 @@ import (
 //	//                                  どこでも設定されないフラグには末尾に *）
 //	// want enum NAME = A=0 B=?        enum のメンバーと値の集合（決まらない値は ?）
 //	// want value N [PREFIX] = A B     値が N の enum のメンバーと #define の集合
+//	// want value-bits N [PREFIX] = A B mask:M rest:0x4  --bits で値を組み立てる 1 ビットの定数、
+//	//                                  収まる 2 ビット以上の定数（mask:）、埋まらないビット（rest:）
 //	// want refs-global NAME = f g      --global --assign で残る、変数として書き込む関数の集合
 //	// want refs-as NAME = f:member g:var  行ごとの使い方（メンバーと変数の名前が重なるとき）
 //	// want refs-group-total NAME TYPE = n  --type --assign --group func で数えた件数
@@ -1072,6 +1074,22 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 				}
 				rows = append(rows, m.Name+"="+v)
 			}
+		}
+		return setString(rows), nil
+	case "value-bits":
+		r, err := e.ValuesWith(ctx, ValueOptions{Value: arg(0), Prefix: arg(1), Bits: true})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, p := range r.Bits.Parts {
+			rows = append(rows, p.Name)
+		}
+		for _, m := range r.Bits.Masks {
+			rows = append(rows, "mask:"+m.Name)
+		}
+		if r.Bits.Remainder != "" {
+			rows = append(rows, "rest:"+r.Bits.Remainder)
 		}
 		return setString(rows), nil
 	case "value":

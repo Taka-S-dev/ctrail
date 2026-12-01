@@ -805,6 +805,7 @@ func cmdEnum(ctx context.Context, c *call) error {
 func cmdValue(ctx context.Context, c *call) error {
 	prefix := c.fs.String("prefix", "", "only names starting with this (SSL_R_, TLS_ST_)")
 	limit := c.fs.Int("limit", 0, "most matches to list (default 100)")
+	bits := c.fs.Bool("bits", false, "read the value as flags: the single-bit constants whose bits make it up, and what is left")
 	prof := c.markProfileFlags()
 	// 負の数（-1）はフラグと読まれるので、先に位置引数へ取り出す
 	var neg string
@@ -821,7 +822,7 @@ func cmdValue(ctx context.Context, c *call) error {
 	if neg != "" {
 		c.pos = append([]string{neg}, c.pos...)
 	}
-	if err := c.need(1, "value N [--prefix P]"); err != nil {
+	if err := c.need(1, "value N [--prefix P] [--bits]"); err != nil {
 		return err
 	}
 	e, err := c.engine()
@@ -831,7 +832,7 @@ func cmdValue(ctx context.Context, c *call) error {
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
-	r, err := e.Values(ctx, c.pos[0], *prefix, *limit)
+	r, err := e.ValuesWith(ctx, engine.ValueOptions{Value: c.pos[0], Prefix: *prefix, Limit: *limit, Bits: *bits})
 	if err != nil {
 		return err
 	}

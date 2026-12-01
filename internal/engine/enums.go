@@ -197,8 +197,10 @@ func (e *Engine) lazyCastTypes() func(string) bool {
 type ValueHit struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"` // "enum" / "define"
-	File string `json:"file"`
-	Line int    `json:"line"`
+	// Value は --bits のときの、この定数の値（16 進）
+	Value string `json:"value,omitempty"`
+	File  string `json:"file"`
+	Line  int    `json:"line"`
 	// Family は定数の仲間: enum ならその名前、#define なら並んだ #define に共通の名前の頭（SSL_R_*）
 	Family  string   `json:"family,omitempty"`
 	Expr    string   `json:"expr,omitempty"`
@@ -212,10 +214,21 @@ type ValueResult struct {
 	Prefix string     `json:"prefix,omitempty"`
 	Hits   []ValueHit `json:"hits"`
 	// Checked は値を計算できた定数の数、Unknown は計算できなかった数
-	Checked   int    `json:"checked"`
-	Unknown   int    `json:"unknown,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Hint      string `json:"hint,omitempty"`
+	Checked   int  `json:"checked"`
+	Unknown   int  `json:"unknown,omitempty"`
+	Truncated bool `json:"truncated,omitempty"`
+	// Bits は --bits の答え（値をビットの和として読んだもの）
+	Bits *BitsAnswer `json:"bits,omitempty"`
+	Hint string      `json:"hint,omitempty"`
+}
+
+// ValueOptions は value の問い合わせ。
+type ValueOptions struct {
+	Value  string
+	Prefix string
+	Limit  int
+	// Bits は、値に等しい定数ではなく、値を作るビットの定数を探すこと（フラグの値を読む）
+	Bits bool
 }
 
 const (
@@ -239,10 +252,22 @@ func ParseValue(s string) (int64, error) {
 // どの定数か）。prefix を渡すと名前の頭で絞る（SSL_R_、TLS_ST_）。候補は ctags の
 // 索引から集め、enum は本体を読んで数え、#define は置換部を計算する。
 func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (ValueResult, error) {
+	return e.ValuesWith(ctx, ValueOptions{Value: value, Prefix: prefix, Limit: limit})
+}
+
+// ValuesWith は Values に --bits を足したもの。Bits なら、値のビットに収まる（0 でない）
+// 定数を全部集め、1 ビットの定数で値を組み立てる（bits.go）。
+func (e *Engine) ValuesWith(ctx context.Context, o ValueOptions) (ValueResult, error) {
+	value, prefix, limit := o.Value, o.Prefix, o.Limit
 	n, err := ParseValue(value)
 	if err != nil {
 		return ValueResult{}, err
 	}
+	if o.Bits && n <= 0 {
+		return ValueResult{}, errors.New("--bits needs a positive value")
+	}
+	var bitCands []ValueHit
+	var bitVals []int64
 	if limit <= 0 {
 		limit = valueMaxHits
 	}
@@ -326,6 +351,17 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 		}
 		res.Hits = append(res.Hits, h)
 	}
+	// consider は値 v の定数を答えに入れるか決める。--bits なら、値のビットに収まる定数を集める
+	consider := func(v int64, h ValueHit) {
+		if v == n {
+			match(h)
+		}
+		if o.Bits && v > 0 && v&^n == 0 {
+			h.Value = "0x" + strconv.FormatInt(v, 16)
+			bitCands = append(bitCands, h)
+			bitVals = append(bitVals, v)
+		}
+	}
 
 	seen := map[string]bool{}
 	curFile := ""
@@ -376,9 +412,7 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 				continue
 			}
 			res.Checked++
-			if m.Value == n {
-				match(ValueHit{Name: m.Name, Kind: "enum", File: e.Rel(g.file), Line: m.Line, Family: family, Expr: strings.Trim(m.Expr, "?"), Cond: m.Cond, Comment: m.Comment})
-			}
+			consider(m.Value, ValueHit{Name: m.Name, Kind: "enum", File: e.Rel(g.file), Line: m.Line, Family: family, Expr: strings.Trim(m.Expr, "?"), Cond: m.Cond, Comment: m.Comment})
 		}
 	}
 	// enum の値が揃ってから、それを使う #define を計算する
@@ -393,8 +427,8 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 			return
 		}
 		res.Checked++
-		if v == n {
-			match(ValueHit{Name: name, Kind: "define", File: e.Rel(file), Line: line, Family: defineFamily(file, line, name), Expr: expr})
+		if v == n || o.Bits && v > 0 && v&^n == 0 {
+			consider(v, ValueHit{Name: name, Kind: "define", File: e.Rel(file), Line: line, Family: defineFamily(file, line, name), Expr: expr})
 		}
 	}
 	if prefix != "" {
@@ -418,8 +452,19 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 	} else {
 		// 名前の頭が無いと #define は数十万になり、全部のファイルは読めない。値を素の
 		// 数で書いた #define（#define X 7、0x7、(7U)）だけを文字列の検索で拾う
+		pat := literalDefinePattern(n)
+		if o.Bits {
+			// 値のビットそれぞれを素の数で書いた #define も拾う
+			alts := []string{"(?:" + pat + ")"}
+			for b := 0; b < 63; b++ {
+				if v := int64(1) << b; n&v != 0 && v != n {
+					alts = append(alts, "(?:"+literalDefinePattern(v)+")")
+				}
+			}
+			pat = strings.Join(alts, "|")
+		}
 		ms, err := search.Search(ctx, search.Options{
-			Pattern: literalDefinePattern(n), Dir: e.Root, Regex: true, CaseSensitive: true,
+			Pattern: pat, Dir: e.Root, Regex: true, CaseSensitive: true,
 			FileGlob: sourceGlob, ContextLines: -1,
 		})
 		if err != nil {
@@ -450,7 +495,17 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 		return a.Name < b.Name
 	})
 	var hints []string
-	if len(res.Hits) == 0 {
+	if o.Bits {
+		res.Bits = decomposeBits(n, bitCands, bitVals)
+		if len(res.Bits.Parts) == 0 {
+			what := "no single-bit enum member or #define"
+			if prefix != "" {
+				what += " starting with " + prefix
+			}
+			hints = append(hints, what+" fits the bits of "+res.Hex)
+		}
+	}
+	if len(res.Hits) == 0 && !o.Bits {
 		what := "no enum member or #define"
 		if prefix != "" {
 			what += " starting with " + prefix

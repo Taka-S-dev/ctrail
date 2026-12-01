@@ -210,7 +210,8 @@ left out of the links.
    no direct chain exists, and otherwise lists where the direct calls end.
 4. For a bad value: `refs VAR --assign` or `refs VAR --group value,func` finds every write,
    each with the conditions it runs under. `macro NAME` turns flag names into numbers you can
-   compare with a log, and `value N --prefix P` turns a number from a log back into a name;
+   compare with a log, and `value N --prefix P` turns a number from a log back into a name
+   (`--bits` splits a flags value into its single-bit names and says what bits are left);
    `callers F --arg N` shows who passes NULL or which lengths.
 5. For a hang or a lock warning, `locks F` and `callers F --held`; for a leak or a missing
    cleanup on an error path, `exits F`; for "where can this fail", `raises F`.
