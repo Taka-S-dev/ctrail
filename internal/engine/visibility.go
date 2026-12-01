@@ -386,7 +386,7 @@ func (l *linkage) find(file string) (funcDef, bool) {
 // 確かさは問わないので #include は辿らない（呼び出し元の 1 行ごとに引くので、ファイルごとに
 // 取り込みの全体を集めると、kmalloc のような名前で数千ファイルぶんになる）。ヘッダーの
 // static と外部の定義が両方あれば近さで選ぶ。
-func (e *Engine) reaches(_ context.Context, l *linkage, site string) string {
+func (e *Engine) reaches(ctx context.Context, l *linkage, site string) string {
 	var cands []funcDef
 	for _, d := range l.defs {
 		if d.Static && !isHeader(d.File) {
@@ -396,6 +396,12 @@ func (e *Engine) reaches(_ context.Context, l *linkage, site string) string {
 			continue
 		}
 		cands = append(cands, d)
+	}
+	// ソースをソースに取り込む形（unit.go）。同じ翻訳単位のファイルの static に届く
+	for _, d := range l.defs {
+		if d.Static && !isHeader(d.File) && e.sameUnit(site, d.File) {
+			return d.File
+		}
 	}
 	if len(cands) == 0 {
 		return ""
@@ -414,6 +420,11 @@ func (e *Engine) reachesSure(ctx context.Context, l *linkage, site string) (stri
 func (e *Engine) reachesWhy(ctx context.Context, l *linkage, site string) (file string, sure bool, why string) {
 	for _, d := range l.defs {
 		if d.Static && !isHeader(d.File) && exactFile(site, d.File) {
+			return d.File, true, ""
+		}
+	}
+	for _, d := range l.defs {
+		if d.Static && !isHeader(d.File) && e.sameUnit(site, d.File) {
 			return d.File, true, ""
 		}
 	}
@@ -517,6 +528,9 @@ func (e *Engine) defVisible(ctx context.Context, file string, line int, site str
 	site = filepath.ToSlash(site)
 	if !isStaticDef(abs, line) || exactFile(rel, site) {
 		return visSure, ""
+	}
+	if !isHeader(rel) && e.sameUnit(site, rel) {
+		return visSure, "" // 取り込みで同じ翻訳単位（unit.go）
 	}
 	if !isHeader(rel) {
 		return visNo, "it is static in " + rel + ", so " + site + " cannot call it (the call may reach a function outside the tree)"

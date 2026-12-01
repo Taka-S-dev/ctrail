@@ -1064,6 +1064,16 @@ func ownStatic(e *Engine, hits []Def, callerRel string) int {
 			return i
 		}
 	}
+	// 取り込みで同じ翻訳単位になるファイルの static（unit.go）
+	for i, h := range hits {
+		if h.Kind != "func" {
+			continue
+		}
+		abs := e.Abs(h.File)
+		if rel := e.Rel(abs); !isHeader(rel) && e.sameUnit(rel, callerRel) && isStaticDef(abs, h.Line) {
+			return i
+		}
+	}
 	return -1
 }
 

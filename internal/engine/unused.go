@@ -216,7 +216,11 @@ func (e *Engine) unusedIn(abs string) []UnusedFunc {
 	// "..." で取り込むファイルのうち、このファイルの隣から見つかるもの（Linux の
 	// tree.c が取り込む tree_nocb.h のように、static 関数を使う本体の一部を分けたもの）と、
 	// .c などヘッダーでないもの（生成されるコードを取り込む形）の中身も、このファイルとして見る
-	var extra [][]string
+	type included struct {
+		code []string
+		frs  []search.FuncRange
+	}
+	var extra []included
 	missing := ""
 	for _, l := range lines {
 		if !strings.Contains(l, "include") {
@@ -228,7 +232,7 @@ func (e *Engine) unusedIn(abs string) []UnusedFunc {
 		}
 		p := filepath.Join(filepath.Dir(abs), filepath.FromSlash(m[1]))
 		if inc, err := search.CachedLines(p); err == nil {
-			extra = append(extra, search.CodeLines(inc))
+			extra = append(extra, included{code: search.CodeLines(inc), frs: search.CachedFunctionRanges(p)})
 		} else if !isHeader(m[1]) && missing == "" {
 			missing = m[1]
 		}
@@ -298,9 +302,10 @@ func (e *Engine) unusedIn(abs string) []UnusedFunc {
 			if used {
 				break
 			}
-			for _, l := range inc {
-				// 取り込むヘッダーのプロトタイプ（`static int helper(void);`）は使用ではない
-				if strings.Contains(l, fr.Name) && wordIndex(l, fr.Name) >= 0 && !proto(l) {
+			for k, l := range inc.code {
+				// 取り込むヘッダーのプロトタイプ（`static int helper(void);`）は使用ではない。
+				// 関数の本体の中の `d = helper(v);` は呼び出し（取り込む .c の中の呼び出し）
+				if strings.Contains(l, fr.Name) && wordIndex(l, fr.Name) >= 0 && (!proto(l) || inFuncRanges(inc.frs, k+1)) {
 					used = true
 					break
 				}
