@@ -136,10 +136,12 @@ ctrail path main foo --define USE_SSL --undef WIN32 --only-built
 Each row then says "built by the profile", "compiled out by the profile" or "profile does not
 decide" (JSON `built`: `yes`, `no` or `unknown`). Names the profile does not give stay
 unknown; nothing unknown is taken as false. It is used by `callers`, `callees`, `path`
-(`--all` too), `impact` (`--diff` too), `refs`, `ifdef`, `expand`, `raises`, `exits` and
-`hooks`. `--only-built` drops compiled-out rows from `callers`, `callees`, `path`, `impact`
+(`--all` too), `impact` (`--diff` too), `refs`, `ifdef`, `expand`, `macro`, `enum`, `value`,
+`raises`, `exits` and `hooks`. `--only-built` drops compiled-out rows from `callers`, `callees`, `path`, `impact`
 and `refs`, and says how many it left out; `path` never takes a compiled-out call. `expand`
-uses the profile to choose among several `#define`s; `raises`, `exits` and `hooks` only mark
+uses the profile to choose among several `#define`s, and `expand`, `macro`, `enum` and `value`
+use the values it gives (`expand MaxHeapTuplesPerPage --define BLCKSZ=8192` puts 8192 in) and
+skip `#define`s it compiles out; `raises`, `exits` and `hooks` only mark
 their rows. MCP inputs: `defines`, `undefs`, `config`, `only_built`, `no_profile`.
 
 `callers`, `callees`, `path`, `impact`, `states`, `includes` and `includers` (and `cycles`)

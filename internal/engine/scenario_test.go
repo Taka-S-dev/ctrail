@@ -121,7 +121,10 @@ import (
 //	// want ifdef-profile F:L P... = unknown:X  行の答え（active / inactive / unknown）と決め手の名前
 //	// want raises-profile NAME P... = call:line:yes  失敗の所と、設定での答え（#if の外は -）
 //	// want expand-profile P... -- EXPR = text  設定 P で #define を選んで展開した結果
-//	                                       （P は cfg:FILE、-DNAME[=V]、-UNAME を並べたもの）
+//	                                       （P は cfg:FILE、-DNAME[:V]、-UNAME を並べたもの。値は : で書く）
+//	// want macro-profile P... -- NAME = v    設定 P での macro の値（決まらなければ ?）
+//	// want enum-profile P... -- NAME = A=0 B=?  設定 P での enum のメンバーと値の集合
+//	// want value-profile P... -- N [PREFIX] = A B  設定 P で値が N の定数の集合
 //
 // NAME は `name@file` で、同じ名前のうちそのファイルの定義を指せる。
 // `want` の代わりに `todo` と書くと、まだ解けない場面として記録する（落ちても失敗に
@@ -236,7 +239,7 @@ func scenarioTree(t *testing.T, src string) (*Engine, []scenarioCase) {
 // normalizeExpect は集合の期待を並べ替えて比べられる形にする。
 func normalizeExpect(query, s string) string {
 	switch query {
-	case "path", "def", "path-conf", "def-at", "members", "layout", "expand", "expand-at", "path-built", "ifdef-profile", "expand-profile":
+	case "path", "def", "path-conf", "def-at", "members", "layout", "expand", "expand-at", "path-built", "ifdef-profile", "expand-profile", "macro-profile":
 		return strings.TrimSpace(s)
 	}
 	return setString(strings.Fields(s))
@@ -1091,6 +1094,60 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			xs = append(xs, at)
 		}
 		return setString(xs), nil
+	case "macro-profile", "enum-profile", "value-profile":
+		// 引数は 設定 -- 名前（value は 値 [頭]）
+		i := 0
+		for i < len(c.args) && c.args[i] != "--" {
+			i++
+		}
+		if i >= len(c.args)-1 {
+			return "", errors.New("want PROFILE -- NAME")
+		}
+		pctx, err := e.WithProfile(ctx, scenarioProfile(c.args[:i], false))
+		if err != nil {
+			return "", err
+		}
+		rest := c.args[i+1:]
+		var rows []string
+		switch c.query {
+		case "macro-profile":
+			r, err := e.Macros(pctx, rest[:1])
+			if err != nil {
+				return "", err
+			}
+			v := r[0].Value
+			if v == "" {
+				v = "?"
+			}
+			return v, nil
+		case "enum-profile":
+			r, err := e.Enum(pctx, rest[0])
+			if err != nil {
+				return "", err
+			}
+			for _, en := range r.Enums {
+				for _, m := range en.Members {
+					v := m.Value
+					if v == "" {
+						v = "?"
+					}
+					rows = append(rows, m.Name+"="+v)
+				}
+			}
+		default:
+			prefix := ""
+			if len(rest) > 1 {
+				prefix = rest[1]
+			}
+			r, err := e.Values(pctx, rest[0], prefix, 0)
+			if err != nil {
+				return "", err
+			}
+			for _, h := range r.Hits {
+				rows = append(rows, h.Name)
+			}
+		}
+		return setString(rows), nil
 	case "expand-profile":
 		// 引数は 設定 -- 式（設定は cfg:FILE、-DNAME[=V]、-UNAME）
 		i := 0
@@ -1188,7 +1245,8 @@ func scenarioProfile(args []string, onlyBuilt bool) ProfileSpec {
 		case strings.HasPrefix(a, "cfg:"):
 			sp.Configs = append(sp.Configs, strings.TrimPrefix(a, "cfg:"))
 		case strings.HasPrefix(a, "-D"):
-			sp.Defines = append(sp.Defines, strings.TrimPrefix(a, "-D"))
+			// 値は -DNAME:V と書く（= は want の区切りなので書けない）
+			sp.Defines = append(sp.Defines, strings.Replace(strings.TrimPrefix(a, "-D"), ":", "=", 1))
 		case strings.HasPrefix(a, "-U"):
 			sp.Undefs = append(sp.Undefs, strings.TrimPrefix(a, "-U"))
 		}

@@ -27,10 +27,28 @@ type Profile struct {
 
 	keyOnce sync.Once
 	key     string
+
+	// origin は名前ごとの出どころ（読んだファイルの名前か --define）。値を答えに使うときに添える
+	origin map[string]string
+	// loading は今読んでいる設定ファイルの名前（空なら --define / --undef）
+	loading string
 }
 
 // NewProfile は空の設定を作る。
-func NewProfile() *Profile { return &Profile{macros: map[string]macroDef{}} }
+func NewProfile() *Profile {
+	return &Profile{macros: map[string]macroDef{}, origin: map[string]string{}}
+}
+
+func (p *Profile) setOrigin(name string) {
+	if p.origin == nil {
+		p.origin = map[string]string{}
+	}
+	if p.loading != "" {
+		p.origin[name] = p.loading
+	} else {
+		p.origin[name] = "--define/--undef"
+	}
+}
 
 // Define は name を value として定義する（値が空なら 1。-D と同じ）。
 func (p *Profile) Define(name, value string) {
@@ -38,15 +56,56 @@ func (p *Profile) Define(name, value string) {
 		value = "1"
 	}
 	p.macros[name] = macroDef{state: 1, value: value}
+	p.setOrigin(name)
 }
 
 // defineRaw は値を書き換えずに定義する（ヘッダーの `#define X` は値が空のまま）。
 func (p *Profile) defineRaw(name, value string) {
 	p.macros[name] = macroDef{state: 1, value: value}
+	p.setOrigin(name)
 }
 
 // Undef は name を定義されないものにする。
-func (p *Profile) Undef(name string) { p.macros[name] = macroDef{state: -1} }
+func (p *Profile) Undef(name string) {
+	p.macros[name] = macroDef{state: -1}
+	p.setOrigin(name)
+}
+
+// Lookup は名前の設定での状態を返す。state は 1 = 定義あり（value はその値。ヘッダーの
+// `#define X` なら空）、-1 = 定義されない、0 = 設定に書かれていない。origin は出どころ。
+func (p *Profile) Lookup(name string) (state int, value, origin string) {
+	if p == nil {
+		return 0, "", ""
+	}
+	d, ok := p.macros[name]
+	if !ok {
+		if p.Closed {
+			return -1, "", ""
+		}
+		return 0, "", ""
+	}
+	return int(d.state), d.value, p.origin[name]
+}
+
+// Resolver は名前を値の式へ引く関数 next の前に、設定を見る関数を返す。設定が値を
+// 与える名前はその値、定義されないとする名前は値なし、書かれていない名前は next に任せる。
+func (p *Profile) Resolver(next func(string) (string, bool)) func(string) (string, bool) {
+	if p.Empty() {
+		return next
+	}
+	return func(name string) (string, bool) {
+		switch st, v, _ := p.Lookup(name); st {
+		case 1:
+			return v, strings.TrimSpace(v) != ""
+		case -1:
+			return "", false
+		}
+		if next == nil {
+			return "", false
+		}
+		return next(name)
+	}
+}
 
 // Len は設定に書かれた名前の数。
 func (p *Profile) Len() int { return len(p.macros) }
@@ -103,6 +162,9 @@ func (p *Profile) Clone() *Profile {
 	for k, v := range p.macros {
 		q.macros[k] = v
 	}
+	for k, v := range p.origin {
+		q.origin[k] = v
+	}
 	q.Sources = append([]string(nil), p.Sources...)
 	return q
 }
@@ -139,7 +201,9 @@ func (p *Profile) LoadConfigFile(path, name string) error {
 	if err != nil {
 		return err
 	}
+	p.loading = name
 	n := p.loadConfigText(string(toUTF8(b)))
+	p.loading = ""
 	if n == 0 {
 		return fmt.Errorf("%s: no CONFIG_X=..., # CONFIG_X is not set, #define or #undef lines", name)
 	}

@@ -362,37 +362,75 @@ type MacroValue struct {
 	Function bool     `json:"function,omitempty"`
 	Params   []string `json:"params,omitempty"`
 	Body     string   `json:"body,omitempty"` // 継続行をつないだ本体（コメントは落とす）
-	Hint     string   `json:"hint,omitempty"`
+	// Profile はビルドの設定が値を与えた名前（この名前か途中の名前）と出どころ（NAME=V from X）
+	Profile []string `json:"profile,omitempty"`
+	Hint    string   `json:"hint,omitempty"`
 }
 
 // Macros は #define の値を整数まで計算する（別のマクロ、四則・ビット演算・シフト・
 // 括弧・接尾辞を辿る）。関数形式のマクロ、定義が食い違うもの、整数にならないものは
-// 値を空にして理由を添える。#if は評価しないので、条件で値が分かれるマクロは
-// どの定義を使ったかが分からない。
+// 値を空にして理由を添える。ビルドの設定が無ければ #if は評価しないので、条件で値が
+// 分かれるマクロはどの定義を使ったかが分からない。設定があれば、設定が値を与える名前は
+// その値を使い、設定で切れている #define は候補から外す。
 func (e *Engine) Macros(ctx context.Context, names []string) ([]MacroValue, error) {
 	if len(names) == 0 {
 		return nil, errors.New("pass one or more macro names")
 	}
 	out := make([]MacroValue, 0, len(names))
+	prof := e.ActiveProfile(ctx)
 	for _, n := range names {
 		mv := MacroValue{Name: n}
 		if d, err := e.Definition(ctx, n, "", ""); err == nil {
-			defs := 0
+			var defs []Loc
+			var texts []string
 			for _, h := range d.Hits {
 				if h.Kind == "define" {
-					defs++
-					if mv.Def == nil {
-						mv.Def = &Loc{File: h.File, Line: h.Line}
-						mv.Text = h.Text
+					defs = append(defs, Loc{File: h.File, Line: h.Line})
+					texts = append(texts, h.Text)
+				}
+			}
+			kept := len(defs)
+			pick := 0
+			if prof != nil && len(defs) > 1 {
+				// 設定で切れている #define は数えない。1 つだけ残ればそれを見せる
+				kept = 0
+				for i, l := range defs {
+					if !e.compiledOut(ctx, l.File, l.Line) {
+						if kept == 0 {
+							pick = i
+						}
+						kept++
 					}
 				}
 			}
-			if defs > 1 {
-				mv.Hint = strconv.Itoa(defs) + " #defines; they may sit under different #if branches (check with ifdef)"
+			if len(defs) > 0 {
+				mv.Def = &defs[pick]
+				mv.Text = texts[pick]
+			}
+			switch {
+			case len(defs) > 1 && kept == 1:
+				mv.Hint = strconv.Itoa(len(defs)) + " #defines; the profile compiles out all but this one"
+			case kept > 1:
+				mv.Hint = strconv.Itoa(len(defs)) + " #defines; they may sit under different #if branches (check with ifdef, or pass --define/--config so the profile decides)"
 			}
 		}
+		switch st, _, from := prof.Lookup(n); st {
+		case -1:
+			mv.Hint = "the profile leaves " + n + " undefined (" + from + ")"
+			out = append(out, mv)
+			continue
+		case 1:
+			// 値は設定から。ツリーの #define は使っていないので示さない
+			mv.Def, mv.Text, mv.Hint = nil, "", ""
+		}
 		// 名前ごとに計算する。途中で解決した名前がその名前の検算になる
-		values := search.EvalMacroValues(ctx, []string{n}, e.Root, "")
+		values := search.EvalMacroValuesProfile(ctx, []string{n}, e.Root, "", prof)
+		for k := range values {
+			if st, v, from := prof.Lookup(k); st == 1 {
+				mv.Profile = append(mv.Profile, k+"="+v+" from "+from)
+			}
+		}
+		sort.Strings(mv.Profile)
 		if v, ok := values[n]; ok {
 			mv.Value = v
 			if i, err := strconv.ParseInt(v, 10, 64); err == nil && i >= 0 {
@@ -454,11 +492,15 @@ func (e *Engine) undefinedIn(ctx context.Context, def Loc) []string {
 	}
 	var out []string
 	seen := map[string]bool{}
+	prof := e.ActiveProfile(ctx)
 	// 数（1UL、0x00000001、1e3、0b101）と文字・文字列（'a'）の中の英字は名前ではない
 	body := reMacroLiteral.ReplaceAllString(d.Body, " ")
 	for _, w := range reFlag.FindAllString(body, -1) {
 		if params[w] || seen[w] || cKeyword[w] || cStandardName(w) || strings.HasPrefix(w, "__") {
 			continue
+		}
+		if st, _, _ := prof.Lookup(w); st != 0 {
+			continue // 設定が決めている名前は、値が決まらない理由ではない
 		}
 		seen[w] = true
 		if len(e.indexDefs(ctx, w)) == 0 {

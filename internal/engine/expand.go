@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,7 +107,7 @@ func (e *Engine) Expand(ctx context.Context, o ExpandOptions) (ExpandResult, err
 	if choose == nil && e.ActiveProfile(ctx) != nil {
 		choose = profileChoose
 	}
-	lk := &macroLookup{e: e, ctx: ctx, from: from, asked: asked, use: o.Use, choose: choose, entries: map[string]*lookupEntry{}}
+	lk := &macroLookup{e: e, ctx: ctx, from: from, asked: asked, use: o.Use, choose: choose, entries: map[string]*lookupEntry{}, prof: e.ActiveProfile(ctx)}
 	lk.prefetch(toks)
 	x := &ppExpander{
 		lookup: lk.get,
@@ -130,6 +131,7 @@ func (e *Engine) Expand(ctx context.Context, o ExpandOptions) (ExpandResult, err
 	res.Macros = x.steps
 	res.Stopped = x.stopped
 	res.Choices = lk.choices()
+	res.Notes = append(res.Notes, lk.profileNotes()...)
 	switch {
 	case x.steps == 0:
 		res.Hint = "no macro found to expand (an identifier is expanded only if the index has a #define for it; a #define in a .c file counts only in that file)"
@@ -205,6 +207,9 @@ type macroLookup struct {
 	asked  map[string]bool // 式そのものに書かれた名前
 	use    map[string]string
 	choose func(string, []MacroAlt) int
+	// prof はビルドの設定（nil 可）。設定が値を与える名前はその値に置き換え、
+	// 定義されないとする名前は置き換えない（ツリーの #define より設定が勝つ）
+	prof *search.Profile
 
 	mu      sync.Mutex
 	entries map[string]*lookupEntry
@@ -215,6 +220,22 @@ type lookupEntry struct {
 	m      *ppMacro
 	def    *MacroAlt
 	choice *ExpandChoice
+	// fromProfile は設定から決めた名前への言葉（値を使った、定義されないので残した）
+	fromProfile string
+}
+
+// profileNotes は設定で値を決めた名前の言葉を、名前の順に返す。
+func (lk *macroLookup) profileNotes() []string {
+	lk.mu.Lock()
+	defer lk.mu.Unlock()
+	var out []string
+	for _, en := range lk.entries {
+		if en.fromProfile != "" {
+			out = append(out, en.fromProfile)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (lk *macroLookup) entry(name string) *lookupEntry {
@@ -310,6 +331,20 @@ func isSourceFile(p string) bool {
 // resolve は name の #define を引き、展開に使う 1 つを決める。
 func (lk *macroLookup) resolve(name string, en *lookupEntry) {
 	if lk.ctx.Err() != nil {
+		return
+	}
+	switch st, v, from := lk.prof.Lookup(name); st {
+	case 1:
+		text := "#define " + name + " " + v
+		if m, ok := parseDefine(text); ok {
+			alt := MacroAlt{Text: text}
+			en.m, en.def = &m, &alt
+			en.fromProfile = name + " = " + strings.TrimSpace(v) + " from the profile (" + from + ")"
+			go lk.prefetch(m.Body)
+		}
+		return
+	case -1:
+		en.fromProfile = name + " left as is: the profile leaves it undefined (" + from + ")"
 		return
 	}
 	type cand struct {

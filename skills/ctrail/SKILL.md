@@ -340,7 +340,7 @@ left out of the links.
   scripts, `##`, strings, weak definitions, API-marked headers) need a look, and names used
   from outside the tree (a library's users, plugins) are not seen.
 - **`macro`** follows C int (32-bit) and unsigned rules for literals, refuses overflow and
-  too-wide shifts, skips casts to integer types, does not evaluate `#if`, flags a name with
+  too-wide shifts, skips casts to integer types, evaluates `#if` only with a profile, flags a name with
   several `#define`s, and gives no value when they disagree; the hint names identifiers with
   no `#define` in the tree (often from a generated header).
 
@@ -348,7 +348,10 @@ left out of the links.
 
 `--define NAME[=VALUE]`, `--undef NAME` (repeatable) and `--config FILE` (a Linux `.config`, or a
 header of `#define` lines such as `autoconf.h` or `pg_config.h`) work on `callers`, `callees`,
-`path`, `impact`, `refs`, `ifdef`, `expand`, `raises`, `exits` and `hooks`; `--no-profile` ignores
+`path`, `impact`, `refs`, `ifdef`, `expand`, `macro`, `enum`, `value`, `raises`, `exits` and
+`hooks`. `expand`, `macro`, `enum` and `value` also take the values it gives
+(`--define BLCKSZ=8192` makes `BLCKSZ` 8192) and skip `#define`s it compiles out, which settles
+a macro defined differently under `#ifndef __KERNEL__`; `--no-profile` ignores
 the default from `.ctrail/config.json`. MCP inputs are `defines`, `undefs`, `config`,
 `only_built` and `no_profile`. `--only-built` (callers, callees, path, impact, refs) drops
 compiled-out rows; `path` never uses a compiled-out call. Use `ifdef FILE:LINE` with the profile

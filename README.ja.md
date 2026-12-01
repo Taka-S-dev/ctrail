@@ -134,10 +134,12 @@ ctrail path main foo --define USE_SSL --undef WIN32 --only-built
 各行には「built by the profile」（有効）・「compiled out by the profile」（無効）・「profile
 does not decide」（決まらない）が付きます（JSON の `built` は `yes`・`no`・`unknown`）。
 設定に無い名前は分からないままで、分からないものを偽とはみなしません。使うのは `callers`・
-`callees`・`path`（`--all` も）・`impact`（`--diff` も）・`refs`・`ifdef`・`expand`・`raises`・
-`exits`・`hooks` です。`--only-built` を付けると、`callers`・`callees`・`path`・`impact`・
+`callees`・`path`（`--all` も）・`impact`（`--diff` も）・`refs`・`ifdef`・`expand`・`macro`・
+`enum`・`value`・`raises`・`exits`・`hooks` です。`--only-built` を付けると、`callers`・`callees`・`path`・`impact`・
 `refs` から無効な行を落とし、落とした数を言います。`path` は無効な呼び出しを決して通りません。
-`expand` は複数の `#define` から選ぶのに設定を使い、`raises`・`exits`・`hooks` は行に印を
+`expand` は複数の `#define` から選ぶのに設定を使います。`expand`・`macro`・`enum`・`value` は
+設定が与える値を使い（`expand MaxHeapTuplesPerPage --define BLCKSZ=8192` なら 8192 が入る）、
+設定で無効な `#define` は使いません。`raises`・`exits`・`hooks` は行に印を
 付けるだけです。MCP の入力は `defines`・`undefs`・`config`・`only_built`・`no_profile` です。
 
 `callers`・`callees`・`path`・`impact`・`states`・`includes`・`includers`（と `cycles`）は、

@@ -105,7 +105,7 @@ func (e *Engine) Enum(ctx context.Context, name string) (EnumResult, error) {
 		}
 		seen[key] = true
 		if resolve == nil {
-			resolve = search.ConstResolver(ctx, e.Root, enumLookups)
+			resolve = search.ConstResolverProfile(ctx, e.Root, enumLookups, e.ActiveProfile(ctx))
 		}
 		b.Eval(resolve, isType)
 		info := EnumInfo{Tag: b.Tag, Typedef: b.Typedef, File: e.Rel(s.file), Line: b.Head, Members: make([]EnumItem, 0, len(b.Members))}
@@ -287,8 +287,16 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 	memo := map[string]string{}
 	memoOK := map[string]bool{}
 	evaluating := map[string]bool{}
+	prof := e.ActiveProfile(ctx)
 	var resolve func(string) (string, bool)
 	resolve = func(name string) (string, bool) {
+		// ビルドの設定が値を与える名前（--define BLCKSZ=8192）はその値を使う
+		switch st, v, _ := prof.Lookup(name); st {
+		case 1:
+			return v, strings.TrimSpace(v) != ""
+		case -1:
+			return "", false
+		}
 		if ok, hit := memoOK[name]; hit {
 			return memo[name], ok
 		}
@@ -300,7 +308,7 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 		expr, ok := "", false
 		if v, hit := enumVals[name]; hit && !enumBad[name] && len(defs[name]) == 0 {
 			expr, ok = v, true
-		} else if ds := defs[name]; len(ds) > 0 {
+		} else if ds := e.keepBuiltConsts(ctx, defs[name]); len(ds) > 0 {
 			expr, ok = uniqueDefine(ds)
 		} else {
 			// 集めた範囲（名前の頭）の外の名前は索引を二分探索で引く。gtags や文字列の
@@ -511,6 +519,24 @@ func (e *Engine) constFromTags(name string, resolve func(string) (string, bool),
 		return uniqueDefine(ds)
 	}
 	return val, val != ""
+}
+
+// keepBuiltConsts はビルドの設定で切れている #define を外す（設定が無ければそのまま）。
+// 全部が切れているときもそのまま返す（値なしと言い切らない）。
+func (e *Engine) keepBuiltConsts(ctx context.Context, ds []search.ConstTag) []search.ConstTag {
+	if len(ds) < 2 || e.ActiveProfile(ctx) == nil {
+		return ds
+	}
+	var out []search.ConstTag
+	for _, d := range ds {
+		if !e.compiledOut(ctx, d.File, d.Line) {
+			out = append(out, d)
+		}
+	}
+	if len(out) == 0 {
+		return ds
+	}
+	return out
 }
 
 // defineExpr は #define の置換部をファイルから読む（索引のパターンは名前までしか持たない）。

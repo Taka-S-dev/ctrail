@@ -442,6 +442,7 @@ type includesIn struct {
 
 type macroIn struct {
 	Names []string `json:"names" jsonschema:"one or more #define names"`
+	ProfileMarkOpt
 	JSONOpt
 }
 
@@ -457,6 +458,7 @@ type expandIn struct {
 
 type enumIn struct {
 	Name string `json:"name" jsonschema:"enum tag, typedef name or the name of one member"`
+	ProfileMarkOpt
 	JSONOpt
 }
 
@@ -464,6 +466,7 @@ type valueIn struct {
 	Value  string `json:"value" jsonschema:"the number to look up: decimal, 0x hex or negative (as a log prints it)"`
 	Prefix string `json:"prefix,omitempty" jsonschema:"only names starting with this (SSL_R_, TLS_ST_); also follows more values written as expressions"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"most matches to list (default 100)"`
+	ProfileMarkOpt
 	JSONOpt
 }
 
@@ -924,8 +927,12 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outGraph(nil, in.JSONOpt, in.GraphOpt, r, func() string { return render.Includes(r) }, func(f string) string { return render.IncludesGraph(r, f) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "macro", Description: "The integer value of #define macros, following other macros and arithmetic, bit and shift operators, with the intermediate macros it used. #if is not evaluated, so a macro defined in several branches is flagged."},
+	mcp.AddTool(s, &mcp.Tool{Name: "macro", Description: "The integer value of #define macros, following other macros and arithmetic, bit and shift operators, with the intermediate macros it used. Without a build profile #if is not evaluated, so a macro defined in several branches is flagged; with one (defines, undefs, config) the profile's values are used (defines BLCKSZ=8192 gives BLCKSZ that value) and #defines it compiles out are skipped."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in macroIn) (*mcp.CallToolResult, any, error) {
+			ctx, err := e.WithProfile(ctx, in.ProfileMarkOpt.spec())
+			if err != nil {
+				return nil, nil, err
+			}
 			r, err := e.Macros(ctx, in.Names)
 			if err != nil {
 				return nil, nil, err
@@ -933,7 +940,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outIndexed(e, in.JSONOpt, r, func() string { return render.Macros(r) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "expand", Description: "Expand the macros of one expression or statement as the C preprocessor would, from the #defines in the index: argument substitution, # and ##, __VA_ARGS__ and __VA_OPT__, and rescanning in which a macro is not expanded again inside its own expansion. steps=true shows the text after each outer expansion. Without a build profile #if is not evaluated: a macro with several #defines lists them with their #if conditions and marks the one used; with one (defines, config), the #define the profile keeps is used. A #define in a .c file counts only for that file (or for a call written in expr)."},
+	mcp.AddTool(s, &mcp.Tool{Name: "expand", Description: "Expand the macros of one expression or statement as the C preprocessor would, from the #defines in the index: argument substitution, # and ##, __VA_ARGS__ and __VA_OPT__, and rescanning in which a macro is not expanded again inside its own expansion. steps=true shows the text after each outer expansion. Without a build profile #if is not evaluated: a macro with several #defines lists them with their #if conditions and marks the one used; with one (defines, config), the #define the profile keeps is used, and a name the profile gives a value (BLCKSZ=8192) is replaced by that value. A #define in a .c file counts only for that file (or for a call written in expr)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in expandIn) (*mcp.CallToolResult, any, error) {
 			ctx, err := e.WithProfile(ctx, in.ProfileMarkOpt.spec())
 			if err != nil {
@@ -948,6 +955,10 @@ func register(s *mcp.Server, e *engine.Engine) {
 
 	mcp.AddTool(s, &mcp.Tool{Name: "enum", Description: "The members of an enum with their values: implicit counting, explicit values computed through other members and macros, the #if each member sits under, and each member's comment. Pass the enum tag, the typedef name or one member's name. A value after an #if that changes the count is left empty with the reason."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in enumIn) (*mcp.CallToolResult, any, error) {
+			ctx, err := e.WithProfile(ctx, in.ProfileMarkOpt.spec())
+			if err != nil {
+				return nil, nil, err
+			}
 			r, err := e.Enum(ctx, in.Name)
 			if err != nil {
 				return nil, nil, err
@@ -957,6 +968,10 @@ func register(s *mcp.Server, e *engine.Engine) {
 
 	mcp.AddTool(s, &mcp.Tool{Name: "value", Description: "Which enum members and #defines equal a number, for a value seen in a log or a debugger (state=7, reason 0x10f). Each match has its file:line and its family (the enum, or the common name prefix of the #defines around it). Pass prefix to keep one family (SSL_R_, TLS_ST_); it is also faster and follows more values written as expressions."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in valueIn) (*mcp.CallToolResult, any, error) {
+			ctx, err := e.WithProfile(ctx, in.ProfileMarkOpt.spec())
+			if err != nil {
+				return nil, nil, err
+			}
 			r, err := e.Values(ctx, in.Value, in.Prefix, in.Limit)
 			if err != nil {
 				return nil, nil, err

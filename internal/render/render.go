@@ -1612,6 +1612,9 @@ func Macros(rs []engine.MacroValue) string {
 				b.line("  via %s", strings.Join(m.Via, ", "))
 			}
 		}
+		if len(m.Profile) > 0 {
+			b.line("  from the profile: %s", strings.Join(m.Profile, ", "))
+		}
 		b.hint(m.Hint)
 	}
 	return b.String()

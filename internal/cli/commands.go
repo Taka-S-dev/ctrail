@@ -739,6 +739,7 @@ func cmdMacro(ctx context.Context, c *call) error {
 		c.pos = rest
 		return cmdExpand(ctx, c)
 	}
+	prof := c.markProfileFlags()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -747,6 +748,9 @@ func cmdMacro(ctx context.Context, c *call) error {
 	}
 	e, err := c.engine()
 	if err != nil {
+		return err
+	}
+	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
 	r, err := e.Macros(ctx, c.pos)
@@ -777,6 +781,7 @@ func takeExpandFlag(args []string) ([]string, bool) {
 }
 
 func cmdEnum(ctx context.Context, c *call) error {
+	prof := c.markProfileFlags()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -785,6 +790,9 @@ func cmdEnum(ctx context.Context, c *call) error {
 	}
 	e, err := c.engine()
 	if err != nil {
+		return err
+	}
+	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
 	r, err := e.Enum(ctx, c.pos[0])
@@ -797,6 +805,7 @@ func cmdEnum(ctx context.Context, c *call) error {
 func cmdValue(ctx context.Context, c *call) error {
 	prefix := c.fs.String("prefix", "", "only names starting with this (SSL_R_, TLS_ST_)")
 	limit := c.fs.Int("limit", 0, "most matches to list (default 100)")
+	prof := c.markProfileFlags()
 	// 負の数（-1）はフラグと読まれるので、先に位置引数へ取り出す
 	var neg string
 	for i, a := range c.pos {
@@ -817,6 +826,9 @@ func cmdValue(ctx context.Context, c *call) error {
 	}
 	e, err := c.engine()
 	if err != nil {
+		return err
+	}
+	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
 	r, err := e.Values(ctx, c.pos[0], *prefix, *limit)

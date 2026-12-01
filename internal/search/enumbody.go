@@ -656,6 +656,12 @@ func ConstResolver(ctx context.Context, dir string, maxLookups int) func(string)
 	return newDefineResolver(ctx, dir, "", maxLookups)
 }
 
+// ConstResolverProfile は ConstResolver に、ビルドの設定 p（nil 可）の値を先に見させる。
+// 設定で切れている #define は候補から外す。
+func ConstResolverProfile(ctx context.Context, dir string, maxLookups int, p *Profile) func(string) (string, bool) {
+	return p.Resolver(newDefineResolverP(ctx, dir, "", maxLookups, p))
+}
+
 // CastTypes はキャストの型の判定（組み込みの整数型と索引の typedef）を返す。
 func CastTypes(dir string) func(string) bool { return macroCastTypes(dir) }
 

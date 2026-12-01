@@ -521,6 +521,12 @@ func (st *evalState) resolveIdent(name string) (evalVal, bool) {
 // 解決しない。読めなかった定義も「食い違っているかもしれない定義」なので
 // 黙って飛ばさず失敗にする。
 func newDefineResolver(ctx context.Context, dir, glob string, maxLookups int) func(string) (string, bool) {
+	return newDefineResolverP(ctx, dir, glob, maxLookups, nil)
+}
+
+// newDefineResolverP は newDefineResolver と同じだが、ビルドの設定 p（nil 可）で切れて
+// いる #define を候補から外す（#ifndef __KERNEL__ の中の別の定義で値が決まらない、を防ぐ）。
+func newDefineResolverP(ctx context.Context, dir, glob string, maxLookups int, p *Profile) func(string) (string, bool) {
 	lookups := 0
 	type defEntry struct {
 		expr string
@@ -550,6 +556,11 @@ func newDefineResolver(ctx context.Context, dir, glob string, maxLookups int) fu
 			// 値の根拠にならないが、候補を妨げもしないので飛ばす
 			if h.Kind != "define" && h.Kind != "enum_member" {
 				continue
+			}
+			if !p.Empty() {
+				if le, err := p.EvalLine(h.File, h.Line); err == nil && le.State == TriFalse {
+					continue
+				}
 			}
 			lines, err := CachedLines(h.File)
 			if err != nil {
@@ -619,9 +630,15 @@ func resolveEnumMember(lines []string, h DefHit, name string) string {
 // 途中で解決した中間の名前（(2|ERR_R_FATAL) の ERR_R_FATAL 等）も返す —
 // 結論の値だけでは導出過程を検証できない。
 func EvalMacroValues(ctx context.Context, names []string, dir, glob string) map[string]string {
+	return EvalMacroValuesProfile(ctx, names, dir, glob, nil)
+}
+
+// EvalMacroValuesProfile は EvalMacroValues と同じだが、ビルドの設定 p（nil 可）が値を
+// 与える名前はその値を使い、定義されないとする名前は値なしにする（--define BLCKSZ=8192）。
+func EvalMacroValuesProfile(ctx context.Context, names []string, dir, glob string, p *Profile) map[string]string {
 	out := map[string]string{}
 	st := &evalState{
-		resolve: newDefineResolver(ctx, dir, glob, 4*len(names)+evalMaxLookups),
+		resolve: p.Resolver(newDefineResolverP(ctx, dir, glob, 4*len(names)+evalMaxLookups, p)),
 		cache:   map[string]evalVal{},
 		seen:    map[string]bool{},
 		isType:  macroCastTypes(dir),
