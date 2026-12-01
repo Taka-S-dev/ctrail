@@ -15,7 +15,10 @@ the command names (`impact --diff` is the `impact_diff` tool).
 Run `ctrail status` first. It finds the root (the current folder or the nearest above it with
 `GTAGS`, `tags` or `.ctrail`, else the nearest with `.git`; override with `--root DIR`) and says:
 
-- whether the gtags and ctags indexes exist — if not, `ctrail index` builds both;
+- whether the gtags and ctags indexes exist — if not, `ctrail index` builds both (a first
+  build of a large tree takes minutes: run it in the background if your shell allows, and
+  keep working; a terminal window opens on the person's screen showing its progress, and
+  `.ctrail/indexing.json` holds the same numbers if you want to report them);
 - whether the gtags or the ctags index is **stale** (sources newer than the index; JSON
   `freshness` is `fresh`, `stale` or `unknown` for each). A stale index misses code added
   after it was built. Run `ctrail index --update`, or say it is stale whenever you report

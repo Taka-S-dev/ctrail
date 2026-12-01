@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Taka-S-dev/ctrail/internal/cli"
 	"github.com/Taka-S-dev/ctrail/internal/engine"
+	"github.com/Taka-S-dev/ctrail/internal/progresswin"
 	"github.com/Taka-S-dev/ctrail/internal/render"
 	"github.com/Taka-S-dev/ctrail/internal/search"
 )
@@ -527,12 +529,14 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return out(in.JSONOpt, r, func() string { return render.Status(r) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "index", Description: "Build (or with update=true, incrementally update) the gtags and ctags indexes at the root, both at once. Writes GTAGS/GRTAGS/GPATH and tags there. A rebuild is made aside and swapped in, so other tools keep answering from the old index meanwhile. Sends notifications/progress (files done, elapsed) when the call carries a progressToken."},
+	mcp.AddTool(s, &mcp.Tool{Name: "index", Description: "Build (or with update=true, incrementally update) the gtags and ctags indexes at the root, both at once. Writes GTAGS/GRTAGS/GPATH and tags there. A rebuild is made aside and swapped in, so other tools keep answering from the old index meanwhile. Sends notifications/progress (files done, elapsed) when the call carries a progressToken, opens a terminal window on the user's screen showing the progress (unless turned off), and writes the same numbers to .ctrail/indexing.json."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in indexIn) (*mcp.CallToolResult, any, error) {
 			if in.Only != "" && in.Only != "gtags" && in.Only != "ctags" {
 				return nil, nil, errors.New("only must be gtags or ctags (or omitted for both)")
 			}
 			opt := engine.IndexOptions{Gtags: in.Only != "ctags", Ctags: in.Only != "gtags", Update: in.Update}
+			// 人が様子を見られるよう、進み具合の窓を開く（開けなければ何もしない）
+			progresswin.Open(e.Root, time.Now())
 			r := e.Index(ctx, opt, indexProgressNotifier(ctx, req))
 			res, v, err := out(in.JSONOpt, r, func() string { return render.Index(r) })
 			// 索引づくりの失敗はツールの失敗として返す（CLI は 1 で終わる）

@@ -36,7 +36,9 @@ var indexHeartbeat = 2 * time.Second
 // から差し替えるので、作っている間も古い索引で答えられ、途中で止めても古い索引が残る。
 func (e *Engine) Index(ctx context.Context, opt IndexOptions, progress func(IndexProgress)) IndexResult {
 	var mu sync.Mutex
+	state := newIndexStateWriter(e.Root)
 	report := func(p IndexProgress) {
+		state.update(p)
 		if progress == nil {
 			return
 		}
@@ -67,6 +69,7 @@ func (e *Engine) Index(ctx context.Context, opt IndexOptions, progress func(Inde
 			res.Steps = append(res.Steps, *st)
 		}
 	}
+	state.finish(res)
 	return res
 }
 

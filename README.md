@@ -60,8 +60,8 @@ ctrail impact hand_state
 
 | Command | Answers |
 |---|---|
-| `status` | the root, whether the indexes exist and are fresh, the source files changed since indexing, what to do next; `--coverage` counts the source-like files the indexes leave out (`.pgc`, `.pc`, `.l`, `.y`, `.def`, `.inc`, C files gtags skipped) per extension and directory, with how to include them |
-| `index [--update]` | builds or updates the gtags and ctags indexes, both at once, with progress on stderr; a rebuild is made aside and swapped in, so the old index answers until then and survives a stopped build |
+| `status` | the root, whether the indexes exist and are fresh, the source files changed since indexing, what to do next; `--coverage` counts the source-like files the indexes leave out (`.pgc`, `.pc`, `.l`, `.y`, `.def`, `.inc`, C files gtags skipped) per extension and directory, with how to include them; `--watch` keeps showing the progress of index builds at the root, whoever runs them |
+| `index [--update]` | builds or updates the gtags and ctags indexes, both at once, with progress on stderr; a rebuild is made aside and swapped in, so the old index answers until then and survives a stopped build. When an agent or the MCP server builds (not when you type it in a terminal), a new terminal window opens showing the progress and closes a few seconds after the end (it stays open on a failure); `CTRAIL_PROGRESS_WINDOW=0` or `"progress_window": false` in `.ctrail/config.json` turns that off |
 | `context NAME\|FILE:LINE` | one function in one answer: signature, comment, body (a long one keeps its key lines across the whole function: critical sections, locks, WAL and journal calls, error sites, gotos, returns and interesting calls, with the skipped line counts), the calls most worth following ranked first, where its pointer calls go, callers, types; a part that was cut or could not be read is marked partial or failed, not shown as empty (JSON `sections`); `--max-chars` shrinks the body first and keeps the top calls and callers; `context A B C` (up to 5 names) gives each of them, led by the call paths linking each name to the next |
 | `def NAME...` | where each name is defined (gtags → ctags → rg), functions first; `--at FILE:LINE` for what the name means there, `--info` for signature and comment |
 | `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
@@ -294,6 +294,11 @@ comes back as a tool error, not as an empty answer.
 - `GTAGS`, `GRTAGS`, `GPATH` and `tags` at the root, when you run `index`.
 - `.ctrail/` at the root for derived caches (macro names, the structure map). It contains
   a `.gitignore` of `*`, so git ignores it. Delete it at any time.
+- `.ctrail/indexing.json` while and after an index build: `pid`, `started`, `updated`
+  (renewed at least every 2 seconds while it runs), `done`, `progress` (per index: `phase`,
+  `done` and `total` files, `approx` when the total is an estimate, `elapsed_ms`) and
+  `result`. Any program can read it to show the progress; `updated` older than 10 seconds
+  without `done` means the build stopped.
 - `ctrail/` in your user cache folder (`%LocalAppData%` on Windows, `~/Library/Caches` on
   macOS, `~/.cache` on Linux): how gtags can be started on this machine (directly, through a
   file, or through bash) and, per root, whether the indexes were fresh when last checked

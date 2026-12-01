@@ -7,20 +7,32 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Taka-S-dev/ctrail/internal/engine"
+	"github.com/Taka-S-dev/ctrail/internal/progresswin"
 	"github.com/Taka-S-dev/ctrail/internal/render"
 )
 
 func cmdStatus(ctx context.Context, c *call) error {
 	coverage := c.fs.Bool("coverage", false, "also count the source-like files (.c .h .y .l .pc .pgc .inc .def ...) that the gtags and ctags indexes leave out, per extension and top directory")
+	watch := c.fs.Bool("watch", false, "keep showing the progress of index builds at the root (run by anyone: an agent, the MCP server, another terminal) until stopped")
+	untilDone := c.fs.Bool("until-done", false, "with --watch: stop when the current build ends (a failed or stopped build waits for Enter)")
+	since := c.fs.Int64("since", 0, "with --watch: ignore builds started before this Unix time in milliseconds")
 	if err := c.parse(); err != nil {
 		return err
 	}
 	e, err := c.engine()
 	if err != nil {
 		return err
+	}
+	if *watch {
+		o := watchOptions{untilDone: *untilDone, hold: 3 * time.Second}
+		if *since > 0 {
+			o.since = time.UnixMilli(*since)
+		}
+		return watchIndex(ctx, e.Root, c.out, isTerminal(c.out), o)
 	}
 	s := e.Status()
 	if *coverage {
@@ -43,6 +55,11 @@ func cmdIndex(ctx context.Context, c *call) error {
 	}
 	opt := engine.IndexOptions{Gtags: !*onlyC || *onlyG, Ctags: !*onlyG || *onlyC, Update: *update}
 	pp := newIndexPrinter(os.Stderr)
+	// 人が端末で打ったときは、その画面に進み具合が出る。エージェントやパイプが動かすときは、
+	// 人が様子を見られるよう、進み具合の窓を開く（開けなければ何もしない）
+	if !pp.tty {
+		progresswin.Open(e.Root, time.Now())
+	}
 	r := e.Index(ctx, opt, pp.update)
 	pp.close()
 	if err := c.emit(r, func() string { return render.Index(r) }); err != nil {

@@ -204,6 +204,9 @@ func Index(r engine.IndexResult) string {
 // IndexProgress は索引づくりの進み具合を 1 行にする。ps は索引ごとの最新の知らせ
 // （gtags、ctags の順）。例: "gtags 1,204/~5,310 files (22%) · ctags building · 0:41"
 func IndexProgress(ps []engine.IndexProgress) string {
+	if len(ps) == 0 {
+		return "starting · 0:00"
+	}
 	var parts []string
 	var longest time.Duration
 	for _, p := range ps {

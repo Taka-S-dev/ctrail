@@ -24,7 +24,7 @@ type indexPrinter struct {
 
 func newIndexPrinter(w *os.File) *indexPrinter {
 	p := &indexPrinter{w: w, latest: map[string]engine.IndexProgress{}, every: 10 * time.Second}
-	if fi, err := w.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+	if isTerminal(w) {
 		p.tty, p.every = true, 200*time.Millisecond
 	}
 	return p

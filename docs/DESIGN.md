@@ -70,6 +70,7 @@ SJIS / EUC-JP の読み込み、関数の範囲、呼び出し・代入・`#if` 
 | `engine.go` | ルートの決め方、パスの出し入れ |
 | `status.go` | 索引の状態（`status`） |
 | `indexrun.go` | 索引の生成（`index`）。gtags と ctags を同時に作り、進み具合を知らせる。作業フォルダで作ってから差し替える |
+| `indexstate.go` | 索引づくりの進み具合を `.ctrail/indexing.json` に書く（`status --watch` と進み具合の窓が読む）。作っている間は 2 秒ごとに書き直すので、書き直しが止まれば作り手が止まったと分かる |
 | `definition.go` | 定義（`def`）、シンボル名の検索（`sym`）、名前 → 読むべき 1 つの定義 |
 | `rank.go` | 定義の並べ替え、近さ、汎用品の判定 |
 | `text.go` | テキスト検索（`search`）、読む（`read`）、関数本体（`body`）、一覧（`symbols`）、`ifdef` |
