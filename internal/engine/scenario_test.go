@@ -95,6 +95,8 @@ import (
 //	// want callers-held NAME = f:sk(sock)  呼び出し元と、呼び出しの行で持っているロック（無ければ f:-）
 //	// want expand EXPR = TEXT          マクロを展開した式（EXPR に " = " は書けない）
 //	// want expand-at FILE:LINE = TEXT  その行の文を展開したもの
+//	// want expand-depth N -- EXPR = TEXT  N 段までだけ展開したもの
+//	// want expand-keep A,B -- EXPR = TEXT  A と B を展開しないで残したもの
 //	// want expand-alts EXPR = M:f:l    定義が複数あったマクロと、使った定義の集合
 //	// want sig-decls F = f:l           impact --signature の宣言
 //	// want sig-calls F = f:l:n         呼び出しと、渡している引数の数
@@ -244,7 +246,7 @@ func scenarioTree(t *testing.T, src string) (*Engine, []scenarioCase) {
 // normalizeExpect は集合の期待を並べ替えて比べられる形にする。
 func normalizeExpect(query, s string) string {
 	switch query {
-	case "path", "def", "path-conf", "def-at", "members", "layout", "expand", "expand-at", "path-built", "ifdef-profile", "expand-profile", "macro-profile":
+	case "path", "def", "path-conf", "def-at", "members", "layout", "expand", "expand-at", "path-built", "ifdef-profile", "expand-profile", "macro-profile", "expand-depth", "expand-keep":
 		return strings.TrimSpace(s)
 	}
 	return setString(strings.Fields(s))
@@ -1205,6 +1207,22 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			return "", err
 		}
 		r, err := e.Expand(pctx, ExpandOptions{Expr: strings.Join(c.args[i+1:], " ")})
+		if err != nil {
+			return "", err
+		}
+		return r.Final, nil
+	case "expand-depth", "expand-keep":
+		// 引数は 段数か名前 -- 式
+		if len(c.args) < 3 || c.args[1] != "--" {
+			return "", errors.New("want N|NAMES -- EXPR")
+		}
+		o := ExpandOptions{Expr: strings.Join(c.args[2:], " ")}
+		if c.query == "expand-depth" {
+			o.Depth, _ = strconv.Atoi(c.args[0])
+		} else {
+			o.Keep = []string{c.args[0]}
+		}
+		r, err := e.Expand(ctx, o)
 		if err != nil {
 			return "", err
 		}

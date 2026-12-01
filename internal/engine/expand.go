@@ -26,6 +26,10 @@ type ExpandOptions struct {
 	// Choose は定義が複数あるときにどれを使うかを決めるつなぎ目（ビルドの設定から選ぶ
 	// 仕組みを後から足すため）。-1 を返すと既定の選び方に任せる
 	Choose func(name string, alts []MacroAlt) int
+	// Depth が 1 以上なら、その段数までだけ展開する（1 は式に書かれたマクロだけ）
+	Depth int
+	// Keep は展開しないで残すマクロの名前
+	Keep []string
 }
 
 // MacroAlt は同じ名前の #define の 1 つ。
@@ -64,7 +68,9 @@ type ExpandResult struct {
 	Macros  int            `json:"macros"` // 展開した回数（引数の中も数える）
 	Notes   []string       `json:"notes,omitempty"`
 	Stopped string         `json:"stopped,omitempty"` // 上限で止めた理由
-	Hint    string         `json:"hint,omitempty"`
+	// Kept は Depth か Keep のために展開しないで残したマクロの名前
+	Kept []string `json:"kept,omitempty"`
+	Hint string   `json:"hint,omitempty"`
 }
 
 // expandStmtLines は FILE:LINE から読む文の行の上限。
@@ -109,8 +115,26 @@ func (e *Engine) Expand(ctx context.Context, o ExpandOptions) (ExpandResult, err
 	}
 	lk := &macroLookup{e: e, ctx: ctx, from: from, asked: asked, use: o.Use, choose: choose, entries: map[string]*lookupEntry{}, prof: e.ActiveProfile(ctx)}
 	lk.prefetch(toks)
+	keep := map[string]bool{}
+	for _, k := range o.Keep {
+		for _, n := range strings.Split(k, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				keep[n] = true
+			}
+		}
+	}
+	kept := map[string]bool{}
 	x := &ppExpander{
-		lookup: lk.get,
+		maxDepth: o.Depth,
+		lookup: func(name string) (*ppMacro, bool) {
+			if keep[name] {
+				if m, ok := lk.get(name); ok && m != nil {
+					kept[name] = true
+				}
+				return nil, false
+			}
+			return lk.get(name)
+		},
 		onStep: func(name string, inner []string, out, in []ppTok) {
 			st := ExpandStep{Macro: name, Inner: dedupe(inner), Text: renderPP(append(cloneToks(out), in...))}
 			if d := lk.used(name); d != nil {
@@ -130,9 +154,20 @@ func (e *Engine) Expand(ctx context.Context, o ExpandOptions) (ExpandResult, err
 	res.Final = renderPP(x.expand(toks, true))
 	res.Macros = x.steps
 	res.Stopped = x.stopped
+	for n := range kept {
+		res.Kept = append(res.Kept, n)
+	}
+	sort.Strings(res.Kept)
+	if len(x.depthCut) > 0 {
+		res.Notes = append(res.Notes, "stopped at depth "+strconv.Itoa(o.Depth)+": "+strings.Join(x.depthCut, ", ")+" left as is (raise --depth to expand them)")
+	}
+	if len(res.Kept) > 0 {
+		res.Notes = append(res.Notes, strings.Join(res.Kept, ", ")+" kept as is (--keep)")
+	}
 	res.Choices = lk.choices()
 	res.Notes = append(res.Notes, lk.profileNotes()...)
 	switch {
+	case x.steps == 0 && len(res.Kept) > 0:
 	case x.steps == 0:
 		res.Hint = "no macro found to expand (an identifier is expanded only if the index has a #define for it; a #define in a .c file counts only in that file)"
 	case len(res.Choices) > 0:

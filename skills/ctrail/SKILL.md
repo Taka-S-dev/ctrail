@@ -341,7 +341,9 @@ left out of the links.
   `packed`/`aligned(N)` read, `#pragma pack` not. After a member whose size it cannot tell,
   offsets are `+N` from the end of that member; check an offset against the compiler before relying on it.
 - **`expand`** uses the `#define`s in the tree. With several, the marked one is a guess unless
-  a profile chose it; pick another with `--use NAME=FILE[:LINE]`. A macro with no `#define` in
+  a profile chose it; pick another with `--use NAME=FILE[:LINE]`. For a large macro
+  (`list_for_each_entry`), `--depth 1` shows only the first step and `--keep A,B` leaves the
+  named macros unexpanded (MCP `depth`, `keep`). A macro with no `#define` in
   the tree (system headers) is left as it is.
 - **`unused --global`** reads the gtags reference index: rows in "maybe" (assembler, linker
   scripts, `##`, strings, weak definitions, API-marked headers) need a look, and names used

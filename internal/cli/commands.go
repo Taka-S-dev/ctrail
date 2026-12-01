@@ -1001,20 +1001,30 @@ func (u useFlag) Set(s string) error {
 	return nil
 }
 
-func expandFlags(c *call) (*bool, *useFlag) {
-	steps := c.fs.Bool("steps", false, "show the text after each macro is expanded")
-	use := useFlag{}
-	c.fs.Var(use, "use", "for a macro with several #defines, the one to use: NAME=FILE[:LINE] (repeatable)")
-	return steps, &use
+// expandOpts は expand の表示と展開の範囲のフラグ。
+type expandOpts struct {
+	steps *bool
+	use   useFlag
+	depth *int
+	keep  listFlag
+}
+
+func expandFlags(c *call) *expandOpts {
+	o := &expandOpts{use: useFlag{}}
+	o.steps = c.fs.Bool("steps", false, "show the text after each macro is expanded")
+	c.fs.Var(o.use, "use", "for a macro with several #defines, the one to use: NAME=FILE[:LINE] (repeatable)")
+	o.depth = c.fs.Int("depth", 0, "expand only this many levels (1 = only the macros written in the expression); 0 = all")
+	c.fs.Var(&o.keep, "keep", "NAME[,NAME...] macros to leave unexpanded (repeatable)")
+	return o
 }
 
 func cmdExpand(ctx context.Context, c *call) error {
-	steps, use := expandFlags(c)
+	xo := expandFlags(c)
 	prof := c.markProfileFlags()
 	if err := c.parse(); err != nil {
 		return err
 	}
-	if err := c.need(1, "expand EXPR|FILE:LINE [--steps] [--use NAME=FILE[:LINE]]"); err != nil {
+	if err := c.need(1, "expand EXPR|FILE:LINE [--steps] [--use NAME=FILE[:LINE]] [--depth N] [--keep NAME,...]"); err != nil {
 		return err
 	}
 	e, err := c.engine()
@@ -1024,26 +1034,26 @@ func cmdExpand(ctx context.Context, c *call) error {
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
-	return runExpand(ctx, c, strings.Join(c.pos, " "), *steps, *use)
+	return runExpand(ctx, c, strings.Join(c.pos, " "), xo)
 }
 
 // runExpand は式か FILE:LINE の文を展開する。FILE:LINE は、そのファイルがあるときだけ。
-func runExpand(ctx context.Context, c *call, arg string, steps bool, use useFlag) error {
+func runExpand(ctx context.Context, c *call, arg string, xo *expandOpts) error {
 	e, err := c.engine()
 	if err != nil {
 		return err
 	}
-	o := engine.ExpandOptions{Expr: arg, Use: use}
+	o := engine.ExpandOptions{Expr: arg, Use: xo.use, Depth: *xo.depth, Keep: xo.keep}
 	if f, line, end := splitLoc(arg); line > 0 && end == 0 {
 		if fi, err := os.Stat(e.Abs(f)); err == nil && !fi.IsDir() {
-			o = engine.ExpandOptions{File: f, Line: line, Use: use}
+			o.Expr, o.File, o.Line = "", f, line
 		}
 	}
 	r, err := e.Expand(ctx, o)
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Expand(r, steps) })
+	return c.emit(r, func() string { return render.Expand(r, *xo.steps) })
 }
 
 func cmdHooks(ctx context.Context, c *call) error {

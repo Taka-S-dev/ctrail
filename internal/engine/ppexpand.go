@@ -23,6 +23,9 @@ type ppTok struct {
 	hide map[string]bool
 	// paste は定義の本体に書かれた ##（引数から入ってきた ## は演算子ではない）
 	paste bool
+	// lvl はこの字句を出した展開の深さ（式に書かれた字句は 0、その中のマクロの本体から
+	// 出た字句は 1）。引数から入った字句は、書かれた所の深さのまま
+	lvl int
 }
 
 // ppMacro は展開に使うマクロの定義 1 つ。
@@ -236,6 +239,10 @@ type ppExpander struct {
 	inner []string
 	// stopped は上限で止めたこと（理由）
 	stopped string
+	// maxDepth が 1 以上なら、その深さより下（本体から出たマクロ）は展開しない
+	maxDepth int
+	// depthCut は maxDepth のために展開しなかったマクロの名前
+	depthCut []string
 }
 
 func (x *ppExpander) over(n int) bool {
@@ -271,10 +278,16 @@ func (x *ppExpander) expand(ts []ppTok, top bool) []ppTok {
 			in = in[1:]
 			continue
 		}
+		if x.maxDepth > 0 && t.lvl >= x.maxDepth && (!m.Func || len(in) > 1 && in[1].text == "(") {
+			x.noteDepthCut(t.text)
+			out = append(out, t)
+			in = in[1:]
+			continue
+		}
 		var body []ppTok
 		rest := in[1:]
 		if !m.Func {
-			body = x.subst(m, nil, withHide(t.hide, t.text))
+			body = x.subst(m, nil, withHide(t.hide, t.text), t.lvl+1)
 		} else {
 			// 関数形式のマクロは、次の字句が ( のときだけ呼び出し
 			if len(in) < 2 || in[1].kind != 'p' || in[1].text != "(" {
@@ -302,7 +315,7 @@ func (x *ppExpander) expand(ts []ppTok, top bool) []ppTok {
 			if top {
 				x.inner = nil
 			}
-			body = x.subst(m, args, hs)
+			body = x.subst(m, args, hs, t.lvl+1)
 			rest = in[closeAt+1:]
 		}
 		x.steps++
@@ -318,6 +331,15 @@ func (x *ppExpander) expand(ts []ppTok, top bool) []ppTok {
 		}
 	}
 	return out
+}
+
+func (x *ppExpander) noteDepthCut(name string) {
+	for _, n := range x.depthCut {
+		if n == name {
+			return
+		}
+	}
+	x.depthCut = append(x.depthCut, name)
 }
 
 // argCountProblem は引数の数が定義に合わないときの言葉（合えば空）。
@@ -394,8 +416,9 @@ func intersectHide(a, b map[string]bool) map[string]bool {
 
 func cloneToks(ts []ppTok) []ppTok { return append([]ppTok(nil), ts...) }
 
-// subst はマクロの本体に引数を入れ、# と ## を済ませ、hs を全部の字句に足す。
-func (x *ppExpander) subst(m *ppMacro, args [][]ppTok, hs map[string]bool) []ppTok {
+// subst はマクロの本体に引数を入れ、# と ## を済ませ、hs を全部の字句に足す。本体から出た
+// 字句の深さは lvl にする。
+func (x *ppExpander) subst(m *ppMacro, args [][]ppTok, hs map[string]bool, lvl int) []ppTok {
 	idx := map[string]int{}
 	for i, p := range m.Params {
 		idx[p] = i
@@ -419,7 +442,7 @@ func (x *ppExpander) subst(m *ppMacro, args [][]ppTok, hs map[string]bool) []ppT
 		expanded[i] = e
 		return cloneToks(e)
 	}
-	out := x.substBody(m, m.Body, idx, arg, full, vaIndex)
+	out := x.substBody(m, m.Body, idx, arg, full, vaIndex, lvl)
 	// ## でつなぐ
 	var res []ppTok
 	for i := 0; i < len(out); i++ {
@@ -443,7 +466,7 @@ func (x *ppExpander) subst(m *ppMacro, args [][]ppTok, hs map[string]bool) []ppT
 	return kept
 }
 
-func (x *ppExpander) substBody(m *ppMacro, body []ppTok, idx map[string]int, arg func(int) []ppTok, full func(int) []ppTok, vaIndex int) []ppTok {
+func (x *ppExpander) substBody(m *ppMacro, body []ppTok, idx map[string]int, arg func(int) []ppTok, full func(int) []ppTok, vaIndex int, lvl int) []ppTok {
 	param := func(t ppTok) (int, bool) {
 		if t.kind != 'i' {
 			return 0, false
@@ -457,7 +480,7 @@ func (x *ppExpander) substBody(m *ppMacro, body []ppTok, idx map[string]int, arg
 		// # 引数 → 文字列
 		if m.Func && t.kind == 'p' && t.text == "#" && i+1 < len(body) {
 			if pi, ok := param(body[i+1]); ok {
-				out = append(out, ppTok{text: stringize(arg(pi)), kind: 's', space: t.space})
+				out = append(out, ppTok{text: stringize(arg(pi)), kind: 's', space: t.space, lvl: lvl})
 				i++
 				continue
 			}
@@ -467,7 +490,7 @@ func (x *ppExpander) substBody(m *ppMacro, body []ppTok, idx map[string]int, arg
 			end := matchingParen(body, i+1)
 			if end > 0 {
 				if len(full(vaIndex)) > 0 {
-					inner := x.substBody(m, body[i+2:end], idx, arg, full, vaIndex)
+					inner := x.substBody(m, body[i+2:end], idx, arg, full, vaIndex, lvl)
 					if len(inner) > 0 {
 						inner[0].space = t.space
 					}
@@ -507,6 +530,7 @@ func (x *ppExpander) substBody(m *ppMacro, body []ppTok, idx map[string]int, arg
 			out = append(out, rep...)
 			continue
 		}
+		t.lvl = lvl
 		out = append(out, t)
 	}
 	return out
@@ -545,6 +569,7 @@ func glue(l, r ppTok) []ppTok {
 	t := ts[0]
 	t.space = l.space
 	t.hide = l.hide
+	t.lvl = max(l.lvl, r.lvl)
 	return []ppTok{t}
 }
 

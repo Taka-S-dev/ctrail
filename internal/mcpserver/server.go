@@ -452,6 +452,8 @@ type expandIn struct {
 	Line  int               `json:"line,omitempty" jsonschema:"line of the statement in file"`
 	Steps bool              `json:"steps,omitempty" jsonschema:"show the text after each macro is expanded"`
 	Use   map[string]string `json:"use,omitempty" jsonschema:"for a macro with several #defines, the one to use: name -> FILE or FILE:LINE"`
+	Depth int               `json:"depth,omitempty" jsonschema:"expand only this many levels (1 = only the macros written in expr); 0 = all"`
+	Keep  []string          `json:"keep,omitempty" jsonschema:"macros to leave unexpanded (list_first_entry, container_of)"`
 	ProfileMarkOpt
 	JSONOpt
 }
@@ -947,7 +949,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			if err != nil {
 				return nil, nil, err
 			}
-			r, err := e.Expand(ctx, engine.ExpandOptions{Expr: in.Expr, File: in.File, Line: in.Line, Use: in.Use})
+			r, err := e.Expand(ctx, engine.ExpandOptions{Expr: in.Expr, File: in.File, Line: in.Line, Use: in.Use, Depth: in.Depth, Keep: in.Keep})
 			if err != nil {
 				return nil, nil, err
 			}

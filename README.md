@@ -86,7 +86,7 @@ ctrail impact hand_state
 | `members TYPE` | the members of a struct or union in declaration order, typedefs followed, with their `#if`, bit widths and array sizes; `--layout` estimates each member's offset and size (`--abi lp64\|ilp32\|llp64`) |
 | `typeof FILE:LINE EXPR` | the struct type of `s->method` (or any variable or member chain) at a line |
 | `macro NAME...` | the integer value of `#define`s, with the macros it went through; a function-like macro shows its parameters and body |
-| `expand EXPR\|FILE:LINE` | an expression or the statement at a line with its macros expanded the way the preprocessor does (`--steps` for each step, `--use NAME=FILE[:LINE]` to pick one of several `#define`s); also `macro --expand` |
+| `expand EXPR\|FILE:LINE` | an expression or the statement at a line with its macros expanded the way the preprocessor does (`--steps` for each step, `--use NAME=FILE[:LINE]` to pick one of several `#define`s, `--depth N` to expand only N levels, `--keep NAME,...` to leave some macros as they are); also `macro --expand` |
 | `enum TYPE\|MEMBER` | the members of an enum with their values, `#if` conditions and comments |
 | `value N` | which enum members and `#define`s equal N (`--prefix TLS_ST_` for one family); `--bits` reads N as flags: the single-bit constants that make it up (`value 0x403 --bits --prefix O_` gives `O_WRONLY \| O_RDWR \| O_APPEND`), masks that fit and the bits left over |
 | `includes FILE` / `includers FILE` | what a file `#include`s / what includes it, up to the source files a header change reaches (`includers` walks until nothing new appears unless `--depth N`; `--sources` lists only source files, `--dir D` only those under D, `--count` only the numbers) |
