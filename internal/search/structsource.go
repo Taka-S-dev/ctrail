@@ -217,7 +217,7 @@ func membersFromBody(body string) []Member {
 		// 宣言子がカンマ区切りで並ぶことがある: int a, b;
 		typ := ""
 		for k, piece := range splitTopLevelCommas(stmt) {
-			piece = strings.TrimSpace(piece)
+			piece = strings.TrimSpace(stripTrailingAttrs(piece))
 			if m := reFuncPtrMember.FindStringSubmatch(piece); m != nil {
 				out = append(out, Member{Name: m[1], Type: strings.TrimSpace(strings.Replace(piece, m[0], "(*)", 1))})
 				continue

@@ -236,7 +236,9 @@ comes back as a tool error, not as an empty answer.
   the error machinery itself (`errstart`, `ERR_new`).
 - `members --layout` is an estimate from natural alignment (SysV bitfields; MS ones for
   `llp64`), with `packed` and `aligned(N)` read but not `#pragma pack`, and the first branch
-  of each `#if` assumed. It stops at the first member whose size it cannot tell and says why.
+  of each `#if` assumed. A member whose size it cannot tell (a type built by a macro) leaves
+  the total size unknown and says why; the members after it get `+N` offsets, counted from
+  the end of that member.
 - `expand` expands with the `#define`s in the tree; when a macro has several, it lists them
   with their `#if` and marks the one it used: the one the profile keeps, else one in the same
   file, else one whose `#if` is not likely off. That choice is a guess without a profile;

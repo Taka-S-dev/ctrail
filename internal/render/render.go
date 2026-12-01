@@ -1306,7 +1306,8 @@ func Members(r engine.MembersResult) string {
 	if l := r.Layout; l != nil {
 		switch {
 		case l.Stopped != "":
-			b.line("layout (%s estimate): stopped at %s", l.ABI, l.Stopped)
+			b.line("layout (%s estimate): size unknown because of %s", l.ABI, l.Stopped)
+			b.line("  offsets written +N are bytes after the end of the nearest member above without an offset (its size is unknown; its end is assumed aligned for what follows)")
 		default:
 			b.line("layout (%s estimate): size %d, align %d", l.ABI, l.Size, l.Align)
 		}
@@ -1366,6 +1367,8 @@ func memberRow(f engine.Field, depth int, layout bool) string {
 			if f.Bit != nil {
 				off += "." + strconv.FormatInt(*f.Bit, 10)
 			}
+		} else if f.RelOffset != nil {
+			off = "+" + strconv.FormatInt(*f.RelOffset, 10)
 		}
 		switch {
 		case f.Bits != "" && f.Offset != nil:

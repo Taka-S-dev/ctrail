@@ -39,6 +39,10 @@ type Field struct {
 	Offset *int64 `json:"offset,omitempty"`
 	Bit    *int64 `json:"bit,omitempty"`
 	Size   *int64 `json:"size,omitempty"`
+	// RelOffset は、前に大きさの分からないメンバー After があって位置が決まらないときの、
+	// After の終わりからのバイト（After の終わりが整列に合うと仮定した見積もり）
+	RelOffset *int64 `json:"rel_offset,omitempty"`
+	After     string `json:"after,omitempty"`
 	// NotCounted は #else / #elif の枝のメンバーで、配置に数えなかったこと
 	NotCounted bool `json:"not_counted,omitempty"`
 }
@@ -197,7 +201,11 @@ func (e *Engine) bodyFields(b *search.StructBody, bl *bodyLayout, base int64, en
 		if bl != nil && i < len(bl.slots) {
 			sl = &bl.slots[i]
 			f.NotCounted = sl.skip
-			if sl.known {
+			if sl.known && sl.rel != "" {
+				off := sl.bitOff / 8
+				size := sl.size
+				f.RelOffset, f.After, f.Size = &off, sl.rel, &size
+			} else if sl.known {
 				off := base + sl.bitOff/8
 				size := sl.size
 				f.Offset, f.Size = &off, &size
@@ -409,6 +417,19 @@ func (e *Engine) TypeOf(ctx context.Context, file string, line int, expr string)
 		return res, nil
 	}
 	res.Struct = owner
+		// 型までは読めて、それが struct でないなら、そう言う（関数ポインタのメンバーなど）
+		if b, err := os.ReadFile(abs); err == nil {
+			if typ, ok := search.ChainTypeInText(e.Root, string(b), line, chain); ok {
+				if named, fp := search.FuncPtrType(e.Root, typ); fp {
+					if named == "" {
+						named = strings.TrimSpace(typ)
+					}
+					res.Hint = "'" + expr + "' is a function pointer (" + named + "), not a struct; `targets " + res.File + ":" + strconv.Itoa(line) + "` lists the functions a call through it can reach"
+				} else {
+					res.Hint = "'" + expr + "' has the type " + strings.TrimSpace(typ) + ", which is not followed to a struct or union (a scalar, a void pointer or a macro type)"
+				}
+			}
+		}
 	res.Def = e.structDef(ctx, owner)
 	return res, nil
 }

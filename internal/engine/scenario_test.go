@@ -26,6 +26,7 @@ import (
 //	// want callees NAME = A B        直接の呼び出し先（既定の絞り込みの後）の集合
 //	// want indirect NAME = m n       関数ポインタ経由の呼び出しのメンバー名の集合
 //	// want targets MEMBER TYPE = f g 関数ポインタのメンバーに入りうる関数の集合
+//	// want typeof F:L EXPR = owner    その行の式の struct（struct でなく関数ポインタなら fp:型の名前）
 //	// want targets-def NAME [TYPE] = f@file  行き先と、その定義のファイル（ルート相対、/ 区切り）
 //	// want path FROM TO = a>b>c      経路（見つからないなら = none）
 //	// want path-all FROM TO K = a>b>c a>d>c  --all で返る経路の集合（K 本まで）
@@ -412,6 +413,8 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 				if f.Bit != nil {
 					at += "." + strconv.FormatInt(*f.Bit, 10)
 				}
+			case f.RelOffset != nil:
+				at = f.After + "+" + strconv.FormatInt(*f.RelOffset, 10)
 			}
 			out = append(out, f.Name+"@"+at)
 		}
@@ -695,6 +698,27 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			names = append(names, x.Func)
 		}
 		return setString(names), nil
+	case "typeof":
+		file, line, ok := strings.Cut(arg(0), ":")
+		if !ok {
+			return "", errors.New("want F:L")
+		}
+		n, err := strconv.Atoi(line)
+		if err != nil {
+			return "", err
+		}
+		r, err := e.TypeOf(ctx, file, n, arg(1))
+		if err != nil {
+			return "", err
+		}
+		if r.Struct == "" {
+			if i := strings.Index(r.Hint, "is a function pointer ("); i >= 0 {
+				rest := r.Hint[i+len("is a function pointer ("):]
+				return "fp:" + rest[:strings.Index(rest, ")")], nil
+			}
+			return "none", nil
+		}
+		return r.Struct, nil
 	case "targets-def":
 		r, err := e.Targets(ctx, TargetsOptions{Member: arg(0), Struct: arg(1)})
 		if err != nil {

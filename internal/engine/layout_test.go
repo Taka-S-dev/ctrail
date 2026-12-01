@@ -127,14 +127,21 @@ func TestLayoutOffsets(t *testing.T) {
 	}
 }
 
-// 大きさの分からないメンバーで止め、理由を言う。その先は数えない。
+// 大きさの分からないメンバーがあれば大きさは出さず、理由を言う。その先は止めずに、
+// そのメンバーの終わりからの相対の位置で並べる。
 func TestLayoutStopsAtUnknown(t *testing.T) {
-	bl := layoutOf(t, testEnv("lp64", nil, nil), "struct a { int x; mystery_t m; int y; };")
+	bl := layoutOf(t, testEnv("lp64", nil, nil), "struct a { int x; mystery_t m; char c; int y; };")
 	if bl.stopped == "" || !strings.Contains(bl.stopped, "mystery_t") || !strings.HasPrefix(bl.stopped, "m:") {
 		t.Errorf("stopped = %q", bl.stopped)
 	}
-	if bl.slots[0].known != true || bl.slots[1].known || bl.slots[2].known {
+	if bl.slots[0].known != true || bl.slots[0].rel != "" || bl.slots[1].known {
 		t.Errorf("slots: %+v", bl.slots)
+	}
+	if s := bl.slots[2]; !s.known || s.rel != "m" || s.bitOff != 0 {
+		t.Errorf("member after the unknown one: %+v", s)
+	}
+	if s := bl.slots[3]; !s.known || s.rel != "m" || s.bitOff != 32 {
+		t.Errorf("second member after the unknown one: %+v", s)
 	}
 	bl = layoutOf(t, testEnv("lp64", nil, nil), "struct a { int x; DECLARE_BITMAP(b, 8); };")
 	if !strings.Contains(bl.stopped, "macro") {

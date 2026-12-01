@@ -294,7 +294,7 @@ func declMembers(stmt string, line int) []BodyMember {
 	text := strings.TrimSpace(reSpaces.ReplaceAllString(stmt, " "))
 	var packed bool
 	var aligned string
-	s := strings.TrimSpace(stripAttrs(text, &packed, &aligned))
+	s := strings.TrimSpace(stripTrailingAttrs(stripAttrs(text, &packed, &aligned)))
 	for _, kw := range []string{"static_assert", "_Static_assert", "BUILD_BUG_ON"} {
 		if strings.HasPrefix(s, kw) {
 			return nil
@@ -585,3 +585,84 @@ func MacroIsEmpty(root, name string) bool {
 
 // ArrayDimsOf は `[4][N]` の大きさの式を外側から返す（`[]` は ""）。
 func ArrayDimsOf(s string) []string { return arrayDims(s) }
+
+// trailingAttrNames は宣言子の後ろ（名前や [] の後ろ）に書かれる属性のマクロ。Linux は
+// `char name[16] __nonstring;`、`u8 data[] __counted_by(len);` のように書く。
+var trailingAttrNames = map[string]bool{
+	"__nonstring": true, "__counted_by": true, "__counted_by_le": true, "__counted_by_be": true,
+	"__guarded_by": true, "__pt_guarded_by": true, "__aligned_largest": true, "__randomize_layout": true,
+	"__no_randomize_layout": true, "__packed": true, "__rcu": true, "__user": true, "__iomem": true,
+	"__percpu": true, "__force": true, "__private": true, "__deprecated": true, "__maybe_unused": true,
+	"__used": true, "__unused": true, "__must_check": true, "__ro_after_init": true,
+}
+
+var reTrailingWord = regexp.MustCompile(`\s([A-Za-z_]\w*)\s*$`)
+
+// stripTrailingAttrs は宣言の後ろの属性のマクロ（`__nonstring`、`__counted_by(n)`）を外す。
+// 外すのは、既知の名前か、前が ] か宣言子の名前で、__ で始まる語（その後ろの括弧ごと）だけ。
+// `int __pad;` の __pad は前に名前が無い（型の語だけ）ので、メンバーの名前として残す。
+func stripTrailingAttrs(s string) string {
+	for {
+		t := strings.TrimRight(s, " \t")
+		cut := -1
+		if strings.HasSuffix(t, ")") {
+			open := -1
+			depth := 0
+			for i := len(t) - 1; i >= 0; i-- {
+				if t[i] == ')' {
+					depth++
+				} else if t[i] == '(' {
+					depth--
+					if depth == 0 {
+						open = i
+						break
+					}
+				}
+			}
+			if open > 0 {
+				if m := reTrailingWord.FindStringSubmatchIndex(t[:open]); m != nil {
+					w := t[m[2]:m[3]]
+					if trailingAttrNames[w] || strings.HasPrefix(w, "__") && attrHasDeclBefore(t[:m[2]]) {
+						cut = m[2]
+					}
+				}
+			}
+		} else if m := reTrailingWord.FindStringSubmatchIndex(t); m != nil {
+			w := t[m[2]:m[3]]
+			if (trailingAttrNames[w] || strings.HasPrefix(w, "__")) && attrHasDeclBefore(t[:m[2]]) {
+				cut = m[2]
+			}
+		}
+		if cut < 0 {
+			return s
+		}
+		s = t[:cut]
+	}
+}
+
+// attrHasDeclBefore は before（属性の語の前）が宣言子で終わるか: ] で終わるか、
+// 型の語と名前の 2 語以上（* を含む）が並んでいるか。
+func attrHasDeclBefore(before string) bool {
+	b := strings.TrimRight(before, " \t")
+	if strings.HasSuffix(b, "]") {
+		return true
+	}
+	fs := strings.Fields(strings.ReplaceAll(b, "*", " * "))
+	if len(fs) < 2 {
+		return false
+	}
+	last := fs[len(fs)-1]
+	if last == "*" || isCKeyword(last) {
+		return false
+	}
+	// `struct list_head __pad` の list_head はタグ名で、宣言子の名前ではない
+	if prev := fs[len(fs)-2]; prev == "struct" || prev == "union" || prev == "enum" {
+		return false
+	}
+	// `unsigned long __pad` の long のように、最後が型の語なら名前ではない
+	switch last {
+	case "long", "short", "int", "char", "signed", "unsigned", "double", "float", "_Bool", "bool":
+		return false
+	}
+	return true
+}

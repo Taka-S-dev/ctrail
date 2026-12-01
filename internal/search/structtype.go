@@ -59,11 +59,8 @@ func ChainStructInText(root, content string, line int, chain []string) (string, 
 	}
 	for _, member := range chain[1:] {
 		next := ""
-		for _, m := range membersOf(syms, root, owner) {
-			if m.Name == member {
-				next = m.Type
-				break
-			}
+		if m, found := memberNamed(syms, root, owner, member); found {
+			next = m.Type
 		}
 		if next == "" {
 			return "", false
@@ -233,18 +230,12 @@ func resolveChainType(syms SymbolsByKind, root string, lines []string, line int,
 		if !ok {
 			return "", false, false
 		}
-		found := false
-		for _, m := range membersOf(syms, root, owner) {
-			if m.Name == member {
-				typ = m.Type
-				isPtr = strings.Contains(m.Type, "*")
-				found = true
-				break
-			}
-		}
+		m, found := memberNamed(syms, root, owner, member)
 		if !found {
 			return "", false, false
 		}
+		typ = m.Type
+		isPtr = strings.Contains(m.Type, "*")
 	}
 	return typ, isPtr, true
 }
@@ -265,6 +256,56 @@ func innermostScope(name string) string {
 		end++
 	}
 	return name[:end]
+}
+
+// memberNamed は owner のメンバー name を引く。索引の表は直接のメンバーだけを持ち、
+// 名前の無い入れ子の struct / union（`union { const struct proc_ops *proc_ops; ... };`）の
+// 中のメンバーは別の鍵（__anon...）に入るので、表に無ければ本体を平らに読んで探す。
+func memberNamed(syms SymbolsByKind, root, owner, name string) (Member, bool) {
+	for _, m := range membersOf(syms, root, owner) {
+		if m.Name == name {
+			return m, true
+		}
+	}
+	if root == "" || len(syms.Members[owner]) == 0 {
+		return Member{}, false // 表が空なら membersOf が既に本体を読んでいる
+	}
+	ms, _ := structMembersFromSource(root, owner, "")
+	for _, m := range ms {
+		if m.Name == name {
+			return m, true
+		}
+	}
+	return Member{}, false
+}
+
+// ChainTypeInText は chain（`s->m`）の型の文字列を返す（struct まで辿らない）。
+// 関数ポインタのメンバーのように、struct でない型を言うために使う。
+func ChainTypeInText(root, content string, line int, chain []string) (string, bool) {
+	typ, _, ok := resolveChainType(typeSymbols(root), root, splitLines(content), line, chain)
+	return typ, ok
+}
+
+// FuncPtrType は typ が関数ポインタの型（`int (*)(int)`、またはそれの typedef 名）かを返す。
+// typedef なら、その名前（`PgAioHandleCallbackReport`）も返す。
+func FuncPtrType(root, typ string) (named string, ok bool) {
+	syms := typeSymbols(root)
+	t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(typ), "const "))
+	for depth := 0; depth < 10; depth++ {
+		if strings.Contains(t, "(*") || strings.Contains(t, "( *") {
+			return named, true
+		}
+		base := strings.TrimSpace(strings.TrimRight(t, "* "))
+		next, found := syms.Typedefs[base]
+		if !found {
+			return "", false
+		}
+		if named == "" {
+			named = base
+		}
+		t = strings.TrimSpace(next)
+	}
+	return "", false
 }
 
 func membersOf(syms SymbolsByKind, root, owner string) []Member {

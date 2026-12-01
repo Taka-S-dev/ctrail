@@ -320,6 +320,8 @@ type slot struct {
 	width  int64 // ビットフィールドの幅（-1 はビットフィールドでない）
 	align  int64
 	nested *bodyLayout
+	// rel は、前に大きさの分からないメンバー rel があり、bitOff がその終わりからの位置であること
+	rel string
 }
 
 // bodyLayout は本体 1 つの配置。stopped が空でなければ途中で止めた（その理由）。
@@ -382,6 +384,16 @@ func (env *layoutEnv) layoutBody(b *search.StructBody, skip func(*search.StructB
 			unitSize = 0
 		}
 	}
+	// 大きさや整列の分からないメンバーがあっても、止めずに後ろを並べ続ける。その後ろの
+	// 位置は、そのメンバーの終わりからの相対（終わりは後ろのどのメンバーの整列にも合うと仮定）
+	relTo := ""
+	goRelative := func(m search.BodyMember, why string) {
+		if bl.stopped == "" {
+			bl.stopped = memberLabel(m) + ": " + why
+		}
+		relTo = memberLabel(m)
+		pos, maxBits, unitSize = 0, 0, 0
+	}
 	for i, m := range b.Members {
 		sl := &bl.slots[i]
 		sl.width = -1
@@ -391,11 +403,9 @@ func (env *layoutEnv) layoutBody(b *search.StructBody, skip func(*search.StructB
 		}
 		s, count, nested := env.memberSize(m)
 		sl.nested = nested
-		if bl.stopped != "" {
-			continue
-		}
+		sl.rel = relTo
 		if s.why != "" {
-			bl.stopped = memberLabel(m) + ": " + s.why
+			goRelative(m, s.why)
 			continue
 		}
 		align := s.align
@@ -405,7 +415,7 @@ func (env *layoutEnv) layoutBody(b *search.StructBody, skip func(*search.StructB
 		if m.Aligned != "" {
 			a, _, ok := env.value(m.Aligned)
 			if !ok || a <= 0 {
-				bl.stopped = memberLabel(m) + ": the alignment '" + m.Aligned + "' has no known value"
+				goRelative(m, "the alignment '"+m.Aligned+"' has no known value")
 				continue
 			}
 			if a > align {
@@ -418,7 +428,7 @@ func (env *layoutEnv) layoutBody(b *search.StructBody, skip func(*search.StructB
 		if m.Bits != "" {
 			w, _, ok := env.value(m.Bits)
 			if !ok || w < 0 {
-				bl.stopped = memberLabel(m) + ": the bit width '" + m.Bits + "' has no known value"
+				goRelative(m, "the bit width '"+m.Bits+"' has no known value")
 				continue
 			}
 			unitBits := s.size * 8

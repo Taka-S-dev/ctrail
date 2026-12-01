@@ -328,8 +328,8 @@ left out of the links.
   through function pointers are not followed, and it stops at 200 functions or 20 s: an empty
   level is "not seen", not "cannot happen".
 - **`members --layout`** is an estimate: natural alignment, the first branch of each `#if`,
-  `packed`/`aligned(N)` read, `#pragma pack` not. It stops at a member whose size it cannot
-  tell; check an offset against the compiler before relying on it.
+  `packed`/`aligned(N)` read, `#pragma pack` not. After a member whose size it cannot tell,
+  offsets are `+N` from the end of that member; check an offset against the compiler before relying on it.
 - **`expand`** uses the `#define`s in the tree. With several, the marked one is a guess unless
   a profile chose it; pick another with `--use NAME=FILE[:LINE]`. A macro with no `#define` in
   the tree (system headers) is left as it is.
