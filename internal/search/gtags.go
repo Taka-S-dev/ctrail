@@ -1029,6 +1029,20 @@ func gtagsRawRefs(ctx context.Context, word, dir string) ([]DefHit, error) {
 	return dropExcludedHits(hits), err
 }
 
+// GtagsRawRefLines は word を参照している行（索引のまま。関数の範囲は解決しない）を返す。
+// 索引が無いか引けなければ ok = false（無いとは言えない）。gtags はマクロの本体の行
+// （継続行も）の参照も記録するので、マクロの本体で呼んでいる所を木全体の走査なしに探せる。
+func GtagsRawRefLines(ctx context.Context, word, dir string) (hits []DefHit, ok bool) {
+	if !GtagsAvailable(dir) {
+		return nil, false
+	}
+	hits, err := gtagsRawRefs(ctx, word, dir)
+	if err != nil {
+		return nil, false
+	}
+	return hits, true
+}
+
 // ResolveRefSites は索引の生ヒットに、そのファイルを読んで分かることを付ける。
 // ファイルごとにコメント除去と関数範囲表を作る処理なので、絞り込みと上限を
 // 済ませた後の、実際に返すぶんだけに掛けること。

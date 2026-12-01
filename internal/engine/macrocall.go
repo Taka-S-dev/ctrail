@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Taka-S-dev/ctrail/internal/model"
 	"github.com/Taka-S-dev/ctrail/internal/search"
 )
 
@@ -105,15 +107,34 @@ func (e *Engine) macrosCalling(ctx context.Context, word, dir string) []macroDef
 		return nil
 	}
 	w := regexp.QuoteMeta(word)
-	// 行末の `\` は Search を通すと `$` で合わせられない（出力の行の終わりの扱い）ので、
-	// 行のどこかの `\` で探し、行末かどうかはここで確かめる
-	ms, err := search.Search(ctx, search.Options{
-		Pattern: `^\s*#\s*define\s.*\b` + w + `\s*\(|\b` + w + `\s*\(.*\\`,
-		Dir:     scope, Regex: true, CaseSensitive: true,
-		FileGlob: sourceGlob, ContextLines: -1, MaxPerFile: macroHitLimit,
-	})
-	if err != nil {
-		return nil
+	var ms []model.Match
+	// 索引があれば、その参照の行から探す（gtags はマクロの本体の行も、継続行も参照として
+	// 持つ）。木全体を rg で読むと、ファイルがまだ OS に読まれていない最初の 1 回は秒単位
+	// かかり、時間の上限で切れて「調べきれなかった」になる
+	if refs, ok := search.GtagsRawRefLines(ctx, word, e.Root); ok {
+		prefix := strings.ToLower(filepath.ToSlash(scope)) + "/"
+		for _, h := range refs {
+			if scope != e.Root && !strings.HasPrefix(strings.ToLower(filepath.ToSlash(h.File)), prefix) {
+				continue
+			}
+			// 行の文字は索引の出力にある。#define の行と継続行だけを読む
+			t := strings.TrimSpace(h.Text)
+			if !strings.HasPrefix(t, "#") && !strings.HasSuffix(t, "\\") {
+				continue
+			}
+			ms = append(ms, model.Match{File: h.File, Line: h.Line, Text: h.Text})
+		}
+	} else {
+		// 行末の `\` は Search を通すと `$` で合わせられない（出力の行の終わりの扱い）ので、
+		// 行のどこかの `\` で探し、行末かどうかはここで確かめる
+		ms, err = search.Search(ctx, search.Options{
+			Pattern: `^\s*#\s*define\s.*\b` + w + `\s*\(|\b` + w + `\s*\(.*\\`,
+			Dir:     scope, Regex: true, CaseSensitive: true,
+			FileGlob: sourceGlob, ContextLines: -1, MaxPerFile: macroHitLimit,
+		})
+		if err != nil {
+			return nil
+		}
 	}
 	reCall := regexp.MustCompile(`\b` + w + `\s*\(`)
 	var out []macroDef
