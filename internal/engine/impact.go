@@ -139,6 +139,15 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 	if len(def.Hits) > 0 {
 		res.Kind = def.Hits[0].Kind
 	}
+	// 索引のどこにも無い名前（定義も参照も無い）は、辿る物が無いのですぐ答える。
+	// 呼び出し元の検索とラッパーマクロの検索に何秒も使ってから 0 件と言わない
+	if len(def.Hits) == 0 {
+		if missing, ok := e.noSuchName(ctx, word, o.Type, &res); ok {
+			res.Levels = append(res.Levels, ImpactLevel{Depth: 1, Funcs: []ImpactFunc{}})
+			res.Hint = missing
+			return res, nil
+		}
+	}
 
 	// 関数は（名前, 定義のファイル）で数える。別のファイルの同名の static は別物
 	visited := map[string]bool{word + "@" + defFile: true}
@@ -607,6 +616,35 @@ func (w *tableWalk) expand(ctx context.Context, level []ImpactFunc) []ImpactFunc
 		}
 	}
 	return level
+}
+
+// noSuchName は、word が索引に無い（定義も参照も無い）とき、そう言う文と近い名前を返す。
+// --type の struct が分かれば、その struct のメンバーから近い名前を探す。索引が無い・
+// 引けないときは決められないので ok = false（ふつうに探す）。
+func (e *Engine) noSuchName(ctx context.Context, word, typ string, res *ImpactResult) (string, bool) {
+	refs, ok := search.GtagsRawRefLines(ctx, word, e.Root)
+	if !ok || len(refs) > 0 {
+		return "", false
+	}
+	if typ != "" {
+		if owner, members, found := search.StructMembers(e.Root, typ); found {
+			res.Struct = owner
+			var names []string
+			for _, m := range members {
+				names = append(names, m.Name)
+			}
+			msg := "struct " + owner + " has no member " + word + " (and no symbol of that name is in the index), so nothing uses it"
+			if c := closeNames(word, names); len(c) > 0 {
+				msg += "; close members: " + strings.Join(c, ", ")
+			}
+			return msg, true
+		}
+	}
+	msg := "no symbol named " + word + " is in the index (no definition and no use), so nothing uses it"
+	if c := e.similarSymbols(ctx, word); len(c) > 0 {
+		msg += "; close names: " + strings.Join(c, ", ")
+	}
+	return msg + "; if it was added after the index was built, run `ctrail index --update`", true
 }
 
 func sortImpact(fs []ImpactFunc) {
