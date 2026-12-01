@@ -635,7 +635,7 @@ func Callees(r engine.CalleesResult) string {
 	walk = func(cs []engine.Callee, indent string) {
 		for _, c := range cs {
 			mark := " "
-			if c.Follow {
+			if c.Worth {
 				mark = "*"
 			}
 			where := ""

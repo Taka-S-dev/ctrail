@@ -580,16 +580,20 @@ type Callee struct {
 	Why string `json:"why,omitempty"`
 	// NotVisible は、選んだ定義がこの呼び出しからは見えないこと（ほかのファイルの static、
 	// 取り込みの見えないヘッダーの static）。辿る先にはしない
-	NotVisible  bool     `json:"not_visible,omitempty"`
-	Macro       bool     `json:"macro,omitempty"`
-	NonCallable bool     `json:"non_callable,omitempty"`
-	Trivial     bool     `json:"trivial,omitempty"`
-	Near        bool     `json:"near,omitempty"`
-	Follow      bool     `json:"follow,omitempty"` // 辿る価値がある（マクロでも型でも汎用品でもない）
-	Text        string   `json:"text,omitempty"`
-	Cond        *Cond    `json:"cond,omitempty"` // 呼び出しの行を囲む #if
-	When        []string `json:"when,omitempty"` // 呼び出しの行が実行される条件
-	Sig         string   `json:"sig,omitempty"`  // --info のときの、呼び出し先のシグネチャ
+	NotVisible  bool `json:"not_visible,omitempty"`
+	Macro       bool `json:"macro,omitempty"`
+	NonCallable bool `json:"non_callable,omitempty"`
+	Trivial     bool `json:"trivial,omitempty"`
+	Near        bool `json:"near,omitempty"`
+	Follow      bool `json:"follow,omitempty"` // 辿れる（マクロでも型でも汎用品でもない）
+	// Worth は読みに行く価値があること（Follow のうち、ログ・エラーの文の組み立てや
+	// ヘッダーの数行の取り出しでないもの。一覧の *）。Interest はその点数（interest.go）
+	Worth    bool     `json:"worth,omitempty"`
+	Interest int      `json:"interest,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	Cond     *Cond    `json:"cond,omitempty"` // 呼び出しの行を囲む #if
+	When     []string `json:"when,omitempty"` // 呼び出しの行が実行される条件
+	Sig      string   `json:"sig,omitempty"`  // --info のときの、呼び出し先のシグネチャ
 	// ViaMacro は、マクロの本体で呼んでいる関数であること（呼んでいるのはそのマクロ）
 	ViaMacro string `json:"via_macro,omitempty"`
 	// Via は、関数の中の関数ポインタ（この名前の変数）を通して呼ばれること。
@@ -714,6 +718,7 @@ func (e *Engine) Callees(ctx context.Context, o CalleesOptions) (CalleesResult, 
 		e.attachPreviews(res.Callees, clamp(o.Preview, 1, 30))
 	}
 	e.noteCallees(ctx, res.File, res.Callees)
+	e.rankCallees(res.Callees, res.File)
 	if e.onlyBuilt(ctx) {
 		res.Callees = pruneCallees(ctx, res.Callees)
 		kept := res.Indirect[:0:0]
