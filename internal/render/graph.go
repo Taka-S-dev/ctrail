@@ -408,9 +408,14 @@ func CallersGraph(r engine.CallersResult, format string) string {
 			label, kind, dashed := "", kindFunc, false
 			fn := n.Func
 			switch {
+			case n.Define != "":
+				fn, kind = "(#define "+n.Define+")", kindTable
+				label, dashed = "macro body", true
 			case n.Func == "":
 				fn, kind = "(registration)", kindTable
 				label, dashed = "registered", true
+			case n.Teardown != "":
+				label, dashed = "removes it", true
 			case n.Table:
 				kind, dashed = kindTable, true
 				label = "table"

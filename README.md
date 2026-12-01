@@ -67,7 +67,7 @@ ctrail impact hand_state
 | `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
 | `search PATTERN` | text search (SJIS / EUC-JP decoded), each hit with its enclosing function and `#if` blocks; `--group func\|file\|dir` counts every hit per function, file or directory instead, `--files` lists only the files with counts |
 | `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes, `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
-| `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes, `--held` the locks held at each call. For a function-pointer variable (a hook), the calls made through it |
+| `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes, `--held` the locks held at each call. For a function-pointer variable (a hook), the calls made through it. Calls in yacc grammar actions count (the row names the rule); a struct tag of the same name, a `#define` body that only mentions it and an unregister call are not taken as calls or registrations; a `static` is reachable from a `.c` file that `#include`s it or that it `#include`s |
 | `callees NAME\|FILE:LINE[-END]` | what it calls (or a range of lines calls), each with its definition and how sure that is; calls through function pointers come with the functions they can reach |
 | `targets MEMBER\|FILE:LINE` | which functions a call through a function-pointer member or variable can reach |
 | `path FROM TO` | one call path between two functions (`--depth`, default 4, max 10), through function pointers when needed, rated by its weakest hop; `--all` for several different paths (`--max`, default 3, max 10) |
@@ -92,7 +92,7 @@ ctrail impact hand_state
 | `includes FILE` / `includers FILE` | what a file `#include`s / what includes it, up to the source files a header change reaches (`includers --depth` up to 30) |
 | `unused [DIR\|FILE]` | static functions nothing in their own file uses (dead code, forgotten handlers); `--global` for non-static functions nothing in the tree uses |
 | `cycles [DIR\|FILE]` | recursion (functions calling themselves or each other) with the call lines; `--includes` for `#include` cycles |
-| `hubs [DIR\|FILE]` | the functions with the most callers and callees; `--headers` for the headers most source files include |
+| `hubs [DIR\|FILE]` | the functions with the most callers and callees (calls through function-like macros defined under DIR count); `--headers` for the headers most source files include |
 | `structure [DIR]` | which parts of the tree reference which (`--build` first); `--depth N` folds the whole-tree map at a fixed directory depth, `DIR --files` lists the files inside DIR one by one, `--from A --to B` lists the symbols that make up one `A>B` edge with where each is defined and which files use it |
 | `mcp` | the same questions as MCP tools over stdio |
 

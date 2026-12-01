@@ -280,6 +280,10 @@ func (e *Engine) unusedIn(abs string) []UnusedFunc {
 			// 関数の外のプロトタイプ宣言は使っている内に入らない。名前の前に ( = , があれば
 			// 宣言ではなく、マクロの引数などの中の使用（DEFINE_CLASS(x, T, unlock_timer(_T), ...);）
 			// 引数が次の行に続くプロトタイプ（`static int f(int a,` / `int b);`）は ; まで読む
+			// 同じ名前の構造体のタグ（`struct name x;`）やメンバーの名前は、関数の使用ではない
+			if search.NotFunctionUse(l, fr.Name, !inFuncRanges(frs, n)) {
+				continue
+			}
 			joined := l
 			for k := n; k < len(code) && k < n+5 && !strings.ContainsAny(joined, ";{"); k++ {
 				joined += " " + code[k]

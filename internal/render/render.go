@@ -478,7 +478,10 @@ func Callers(r engine.CallersResult) string {
 				continue
 			}
 			name := n.Func
-			if name == "" {
+			switch {
+			case n.Define != "":
+				name = "(#define " + n.Define + ")"
+			case name == "":
 				name = "(registration)"
 			}
 			if n.WrittenBy != "" {
@@ -486,6 +489,14 @@ func Callers(r engine.CallersResult) string {
 			}
 			stop := ""
 			switch {
+			case n.Grammar && strings.HasSuffix(strings.ToLower(n.File), ".l"):
+				stop = "  [lexer rule action, not a C function: not walked]"
+			case n.Grammar:
+				stop = "  [grammar rule action, not a C function: called by the generated parser, not walked]"
+			case n.Define != "":
+				stop = "  [macro body uses it; not a call or a registration: `callers " + n.Define + "` follows the macro]"
+			case n.Teardown != "":
+				stop = "  [passed to " + n.Teardown + ": removes it, not a call path; not walked]"
 			case n.Table && n.Slot != nil:
 				stop = "  [pointer table: struct " + n.Slot.Struct + " ." + n.Slot.Member + "]"
 			case n.Table:

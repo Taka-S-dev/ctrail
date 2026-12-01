@@ -44,6 +44,8 @@ import (
 //	// want unused-global-maybe DIR = f:理由の頭の語 g:...  --global で「たぶん」になる関数
 //	// want callers-arg NAME N = v w   呼び出しが N 番目の引数に渡している式の集合
 //	// want callers2 NAME = T>A B       呼び出し元と、その下に付く行（表を通して呼ぶ所など）
+//	// want callers-kind NAME [DEPTH] = A:call B:ptr -:reg  呼び出し元（全段。関数の外は -）と行の種類
+//	//                                  （call / ptr / reg / table / through / define / teardown / grammar）
 //	// want callers-cond NAME = A:X B   呼び出し元と、呼び出しの行を囲む #if（&& でつなぐ。
 //	//                                  どこでも設定されないフラグには末尾に *）
 //	// want enum NAME = A=0 B=?        enum のメンバーと値の集合（決まらない値は ?）
@@ -454,6 +456,42 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			vals = append(vals, strings.ReplaceAll(a.Value, " ", ""))
 		}
 		return setString(vals), nil
+	case "callers-kind":
+		depth, _ := strconv.Atoi(arg(1))
+		r, err := e.Callers(ctx, arg(0), "", "", max(depth, 1))
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		var walk func(ns []CallerNode)
+		walk = func(ns []CallerNode) {
+			for _, n := range ns {
+				name, kind := n.Func, "call"
+				if name == "" {
+					name = "-"
+				}
+				switch {
+				case n.Define != "":
+					name, kind = n.Define, "define"
+				case n.Grammar:
+					kind = "grammar"
+				case n.Teardown != "":
+					kind = "teardown"
+				case n.Table:
+					kind = "table"
+				case n.Through != "":
+					kind = "through"
+				case n.Func == "":
+					kind = "reg"
+				case n.Indirect:
+					kind = "ptr"
+				}
+				rows = append(rows, name+":"+kind)
+				walk(n.Callers)
+			}
+		}
+		walk(r.Callers)
+		return setString(rows), nil
 	case "callers2":
 		r, err := e.Callers(ctx, arg(0), "", "", 1)
 		if err != nil {

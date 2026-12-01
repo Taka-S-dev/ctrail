@@ -235,6 +235,10 @@ func (e *Engine) globalUsed(c globalCand, same []globalCand, refs []search.RefLi
 			}
 			continue // コメント・#if 0 の中
 		}
+		// 同じ名前の構造体のタグ（`struct name x;`）やメンバーの名前は、関数の使用ではない
+		if search.NotFunctionUse(l, c.name, !inFuncRanges(search.CachedFunctionRanges(abs), r.Line)) {
+			continue
+		}
 		joined := l
 		for k := r.Line; k < len(code) && k < r.Line+5 && !strings.ContainsAny(joined, ";{"); k++ {
 			joined += " " + code[k]

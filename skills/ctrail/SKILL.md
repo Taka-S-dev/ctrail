@@ -149,6 +149,13 @@ Rows in `callers`, `callees`, `refs`, `path` and `impact` carry markers:
 - `[via macro CALL_FOO]` — the call is made by a macro whose body calls the function.
 - `[calls it through parameter #N]` — under a row that passes the function as an argument
   (`fire(on_event)`, `qsort(..., cmp)`): where the receiving function calls that parameter.
+- `[grammar rule action ...]` / `[lexer rule action ...]` (callers) — the call is in the C code of
+  a yacc or lex rule; the row is named after the rule (lex: the pattern). The generated parser
+  calls it, so it is not walked further up.
+- `(#define M)` (callers) — the name only appears in the body of macro `M`: not a call and not a
+  registration. `callers M` follows the macro.
+- `[passed to unregister_x ...]` (callers) — the function (or the table holding it) is only
+  handed to a function that removes it; not a path to a call, not walked.
 - `[not walked]` — `callers --depth` stopped walking up (150 functions or 20 s); narrow it.
 - `+N more call(s) in this function` (callers) — the same caller calls it again on these lines.
 - `[as member]` / `[as var]` (refs) — the name is used as a struct member or as a variable.
@@ -221,7 +228,8 @@ left out of the links.
   pointers. A pointer copied from another variable, or a table built at run time, is not
   seen. "No callers" still means "no callers seen", not "unused".
 - **Closing the pointer caveat.** It is a default, not a verdict; close it when you can:
-  - a `static` function is callable only from its own file, so that file is the whole search;
+  - a `static` function is callable only from its own file (and from `.c` files joined to it by
+    `#include "part.c"`), so those files are the whole search;
   - an indirect call needs the address taken somewhere (`.op = F`, `ops->op = F`, `&F`), and
     that is text: if `refs F` accounts for every use (definition, prototypes, the direct
     calls) with no address taken, a hidden caller has nowhere to come from;

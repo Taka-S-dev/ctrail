@@ -41,7 +41,15 @@ type CallerNode struct {
 	ViaMacro string `json:"via_macro,omitempty"`
 	// Through は、表のメンバーを通して呼んでいる行（`o->read(...)`）であること。そのメンバー名
 	Through string `json:"through,omitempty"`
-	Cond    *Cond  `json:"cond,omitempty"` // 呼び出しの行を囲む #if
+	// Grammar は、Func が関数ではなく yacc / lex の規則のアクションであること（Func は規則の
+	// 名前、lex ならパターン）。呼ぶのは生成されたパーサーなので、上へは辿らない
+	Grammar bool `json:"grammar,omitempty"`
+	// Define は、関数の外の行が #define の本体の中で、そのマクロの名前（登録ではない）
+	Define string `json:"define,omitempty"`
+	// Teardown は、関数（か、それを持つ表）を外す関数（unregister_filesystem など）に渡している
+	// 行であること。その関数の名前。呼び出しにつながらないので、上へは辿らない
+	Teardown string `json:"teardown,omitempty"`
+	Cond     *Cond  `json:"cond,omitempty"` // 呼び出しの行を囲む #if
 	// When は呼び出しの行が実行される条件（外側から: if / else / case / 前の早い return）
 	When []string `json:"when,omitempty"`
 	// Held は --held のときの、呼び出しの行で持っているロック（locks.go。末尾の ? は一部の道でだけ）
@@ -103,6 +111,9 @@ type CallersResult struct {
 	Fanout bool `json:"fanout,omitempty"`
 	// MacroCut は、ラッパーマクロの呼び出し元を時間の上限で調べきれなかったこと
 	MacroCut bool `json:"macro_cut,omitempty"`
+	// TableUsers は、表を入れた表（入れ子の表）を名前で使っているが、関数の入っている
+	// メンバーを呼んでいない関数として外した数（添字で引く、大きさを比べるだけの所）
+	TableUsers int `json:"table_users,omitempty"`
 	// Held は --held で各行に持っているロックを付けたこと。Locked は、聞かれた名前が
 	// _locked で終わる（呼ぶ側がロックを持っている決まり）こと
 	Held   bool   `json:"held,omitempty"`
@@ -244,6 +255,10 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 		err       error
 	}
 	raw := map[string]rawSites{}
+	// tableMember は辿っている表の名前 → 聞かれた関数が入っているメンバー。nestedMember は、
+	// 表を入れた表の名前 → 中の表で関数が入っているメンバー（それを呼ぶ所だけを残す）
+	tableMember := map[string]string{}
+	nestedMember := map[string]string{}
 	expanded := 0
 	deadline := time.Now().Add(callersTimeBudget)
 	ptrVar := false // 聞かれた名前が関数ポインタの変数だった
@@ -287,8 +302,15 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 		for _, s := range sites {
 			n := CallerNode{
 				Func: s.Func, File: e.Rel(s.File), Line: s.Line, CallLine: s.CallLine,
-				Indirect: s.Indirect, Table: s.Table, Text: strings.TrimSpace(s.Text),
+				Indirect: s.Indirect, Table: s.Table, Grammar: s.Grammar, Text: strings.TrimSpace(s.Text),
 				MoreCalls: moreCalls(s),
+			}
+			if s.Func == "" {
+				// 関数の外の #define の本体の中（`#define IS_EXT2_SB(sb) ((sb)->s_type == &ext2_fs_type)`）は
+				// 登録ではなく、マクロが名前を使っているだけ
+				if d, ok := macroAt(s.File, s.CallLine); ok {
+					n.Define = d.Name
+				}
 			}
 			if ptrVar && level == 1 {
 				n.Through = w // 関数ポインタの変数を通して呼んでいる
@@ -301,6 +323,19 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 				n.Reaches = f
 			}
 			nodes = append(nodes, n)
+		}
+		// 入れ子の表（表を入れた表）を名前で使う関数のうち、関数の入っているメンバーを
+		// 呼んでいないもの（`&cbs[id]` を取って大きさを比べるだけ、別のメンバーを呼ぶ）は外す
+		if m, ok := nestedMember[w]; ok {
+			kept := nodes[:0]
+			for _, n := range nodes {
+				if n.Func == "" || n.Table || n.Grammar || callsMember(e.Abs(n.File), n.CallLine, m) {
+					kept = append(kept, n)
+					continue
+				}
+				res.TableUsers++
+			}
+			nodes = kept
 		}
 		// 本体で w を呼んでいるマクロ（ラッパー）を呼んでいる所。問われた名前でだけ見る
 		// （上の段ごとに探すと、深さ 2 で呼び出し元の数だけ検索が増える）。直接の呼び出し元が
@@ -356,6 +391,11 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 				}
 			}
 			if n.Table {
+				if m, inner := tableMember[callee]; inner {
+					// 表 callee を入れた表。呼び出しは中の表のメンバー m を通る
+					nestedMember[tableName] = m
+					tableMember[tableName] = m
+				}
 				slot, ok := Slot{}, false
 				if n.Slot != nil {
 					slot, ok = *n.Slot, true
@@ -364,6 +404,9 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 				}
 				if ok {
 					n.Slot = &slot
+					if _, seen := tableMember[tableName]; !seen {
+						tableMember[tableName] = slot.Member
+					}
 					ck := slot.Struct + "." + slot.Member + "@" + tableName
 					got, seen := memberCache[ck]
 					if !seen {
@@ -387,8 +430,12 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 					n.Callers = append(n.Callers, through...)
 				}
 			}
+			// 外す関数（unregister_filesystem）に渡しているだけの関数は、呼び出しにつながらない
+			if n.Indirect && !n.Table && n.Func != "" && n.Through == "" && !n.Grammar {
+				n.Teardown = teardownPass(e.Abs(n.File), n, callee)
+			}
 			// 関数を引数として渡している行なら、受け取った関数がその引数を呼んでいる行を付ける
-			if n.Indirect && !n.Table && n.Func != "" && n.Through == "" {
+			if n.Indirect && !n.Table && n.Func != "" && n.Through == "" && n.Teardown == "" && !n.Grammar {
 				g, k, ok := passedAt(n.Text, callee)
 				if !ok {
 					g, k, ok = passedAt(callTextAround(e.Abs(n.File), n.CallLine), callee)
@@ -402,12 +449,18 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 					}
 				}
 			}
-			if n.Func != "" && !n.Table {
+			if n.Func != "" && !n.Table && !n.Grammar {
 				n.WrittenBy = e.writtenBy(ctx, n.Func, n.File, n.Line)
 			}
 			switch {
+			case n.Define != "":
+				n.Stop = "define"
 			case n.Func == "":
 				n.Stop = "registration"
+			case n.Grammar:
+				n.Stop = "grammar"
+			case n.Teardown != "":
+				n.Stop = "teardown"
 			case n.WrittenBy != "":
 				n.Stop = "macro_written"
 			case level >= depth:
@@ -494,6 +547,13 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 	}
 	if reach != "" && res.Hint != reach {
 		res.Hint = reach + "; " + res.Hint
+	}
+	if res.TableUsers > 0 {
+		cut := strconv.Itoa(res.TableUsers) + " function(s) that use a table of tables by name without calling the member that holds " + name + " were left out (`refs TABLE` lists them)"
+		if res.Hint != "" {
+			cut = res.Hint + "; " + cut
+		}
+		res.Hint = cut
 	}
 	if scopeNote != "" {
 		if scopeCut > 0 {

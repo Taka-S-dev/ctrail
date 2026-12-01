@@ -615,7 +615,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outIndexed(e, in.JSONOpt, r, func() string { return render.References(r) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "callers", Description: "Who calls a function, walking up (depth 1-5; start at 1, each level fans out). Each row shows the call line's text: judge from it whether it is a plain call, a function-pointer assignment or a macro. (registration) rows are file-scope uses with no name; [pointer table] rows are tables holding the function, followed by the code that uses the table."},
+	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "callers", Description: "Who calls a function, walking up (depth 1-5; start at 1, each level fans out). Each row shows the call line's text: judge from it whether it is a plain call, a function-pointer assignment or a macro. (registration) rows are file-scope uses with no name; [pointer table] rows are tables holding the function, followed by the code that calls through the table. grammar=true rows are yacc/lex rule actions (func is the rule); define rows only mention it in a macro body; teardown rows only pass it to an unregister/remove function. None of these three is walked further up."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in callersIn) (*mcp.CallToolResult, any, error) {
 			ctx, err := e.WithProfile(ctx, in.ProfileOpt.spec())
 			if err != nil {
