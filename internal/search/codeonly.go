@@ -150,7 +150,7 @@ func (c codeOnlyCache) entry(file string, lines []string) *codeOnlyEntry {
 		return v
 	}
 	code := codeOnlyLines(lines)
-	v := &codeOnlyEntry{code: code, spans: scanFuncSpans(code)}
+	v := &codeOnlyEntry{code: code, spans: fileSpans(file, code)}
 	c[file] = v
 	return v
 }

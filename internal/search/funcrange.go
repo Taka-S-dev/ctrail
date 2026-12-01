@@ -12,11 +12,21 @@ type FuncRange struct {
 	End   int
 	// Table は関数ではなく、ファイルスコープの初期化子（関数ポインタの表など）であること
 	Table bool
+	// Grammar は関数ではなく、yacc / lex の規則のアクションであること（grammar.go）
+	Grammar bool
 }
 
 // FunctionRanges は lines に含まれる関数定義の範囲を Start 昇順で返す。
 func FunctionRanges(lines []string) []FuncRange {
-	spans := scanFuncSpans(codeOnlyLines(lines))
+	return rangesOf(scanFuncSpans(codeOnlyLines(lines)))
+}
+
+// fileRanges は FunctionRanges の、ファイルの種類を見る形（yacc / lex のアクションも入る）。
+func fileRanges(file string, lines []string) []FuncRange {
+	return rangesOf(fileSpans(file, codeOnlyLines(lines)))
+}
+
+func rangesOf(spans []funcSpan) []FuncRange {
 	out := make([]FuncRange, 0, len(spans))
 	for _, sp := range spans {
 		out = append(out, FuncRange(sp))
@@ -55,7 +65,7 @@ func CachedFunctionRanges(file string) []FuncRange {
 	if err != nil {
 		return nil
 	}
-	r := FunctionRanges(lines)
+	r := fileRanges(file, lines)
 	funcRangeCache.Lock()
 	if len(funcRangeCache.m) >= funcRangeCacheMax {
 		funcRangeCache.m = map[string]funcRangeEntry{}

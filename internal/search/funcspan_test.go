@@ -23,47 +23,47 @@ var scanFuncSpanCases = []styleCase{
 	{
 		name: "列0のブレース（K&R / Linux 形式）",
 		src:  "int top(void)\n{\n\treturn 1;\n}\n",
-		want: []funcSpan{{"top", 1, 4, false}},
+		want: []funcSpan{{"top", 1, 4, false, false}},
 	},
 	{
 		name: "同じ行のブレース",
 		src:  "int same(void) {\n\treturn 1;\n}\n",
-		want: []funcSpan{{"same", 1, 3, false}},
+		want: []funcSpan{{"same", 1, 3, false, false}},
 	},
 	{
 		name: "本体がインデントされている（いまの実装が落とす形）",
 		src:  "    int indented(void)\n    {\n        return 1;\n    }\n",
-		want: []funcSpan{{"indented", 1, 4, false}},
+		want: []funcSpan{{"indented", 1, 4, false, false}},
 	},
 	{
 		name: "戻り値がマクロで複数行シグネチャ",
 		src:  "static STACK_OF(GENERAL_NAME) *\nparse_names(const char *s,\n            int flags)\n{\n\treturn NULL;\n}\n",
-		want: []funcSpan{{"parse_names", 1, 6, false}},
+		want: []funcSpan{{"parse_names", 1, 6, false, false}},
 	},
 	{
 		name: "初期化子は変数名の範囲になり、次の関数を巻き込まない",
 		src:  "static const struct ops my_ops = {\n\t.read = do_read,\n};\nint after(void)\n{\n\treturn 0;\n}\n",
-		want: []funcSpan{{"my_ops", 1, 3, true}, {"after", 4, 7, false}},
+		want: []funcSpan{{"my_ops", 1, 3, true, false}, {"after", 4, 7, false, false}},
 	},
 	{
 		name: "struct 定義は関数ではない",
 		src:  "struct point {\n\tint x;\n};\nint use(void)\n{\n\treturn 0;\n}\n",
-		want: []funcSpan{{"use", 4, 7, false}},
+		want: []funcSpan{{"use", 4, 7, false, false}},
 	},
 	{
 		name: "内側のブロックで関数が終わったことにしない",
 		src:  "int outer(int a)\n{\n\tif (a) {\n\t\ta++;\n\t}\n\twhile (a) {\n\t\ta--;\n\t}\n\treturn a;\n}\n",
-		want: []funcSpan{{"outer", 1, 10, false}},
+		want: []funcSpan{{"outer", 1, 10, false, false}},
 	},
 	{
 		name: "C++ のクラス内メソッド",
 		src:  "class Foo {\npublic:\n    int method(int a)\n    {\n        return a;\n    }\n};\n",
-		want: []funcSpan{{"method", 3, 6, false}},
+		want: []funcSpan{{"method", 3, 6, false, false}},
 	},
 	{
 		name: "連続する関数",
 		src:  "void a(void)\n{\n}\nvoid b(void)\n{\n}\n",
-		want: []funcSpan{{"a", 1, 3, false}, {"b", 4, 6, false}},
+		want: []funcSpan{{"a", 1, 3, false, false}, {"b", 4, 6, false, false}},
 	},
 	{
 		// openssl の s_server.c 実物で踏んだ形。`\` で続く行は `#` で始まらないため
@@ -71,14 +71,14 @@ var scanFuncSpanCases = []styleCase{
 		// s_server_main（1200行）が丸ごと消えた
 		name: "複数行の #define の直後の関数",
 		src:  "#define IS_FLAG(o) \\\n (o == OPT_A || o == OPT_B \\\n  || o == OPT_C)\n\nint after_macro(int argc)\n{\n\treturn 0;\n}\n",
-		want: []funcSpan{{"after_macro", 5, 8, false}},
+		want: []funcSpan{{"after_macro", 5, 8, false, false}},
 	},
 	{
 		// 関数ポインタ表は関数ではないが、「どこで登録されたか」を示せるよう
 		// テーブル変数の名前で範囲を作る（呼び出し元一覧がこれを出す）
 		name: "ファイルスコープのテーブルは変数名で範囲を作る",
 		src:  "static const OPTIONS opts[] = {\n\t{\"verify\", do_verify},\n\t{NULL, NULL}\n};\n",
-		want: []funcSpan{{"opts", 1, 4, true}},
+		want: []funcSpan{{"opts", 1, 4, true, false}},
 	},
 	{
 		name: "名前の取れない型定義は範囲を作らない",
@@ -90,32 +90,32 @@ var scanFuncSpanCases = []styleCase{
 		// 戻り値側の括弧に当たって名前が取れず、関数ごと見えなくなっていた
 		name: "関数ポインタを返す関数",
 		src:  "int (*SSL_get_verify_callback(const SSL *s)) (int, X509_STORE_CTX *) {\n\treturn s->cb;\n}\n",
-		want: []funcSpan{{"SSL_get_verify_callback", 1, 3, false}},
+		want: []funcSpan{{"SSL_get_verify_callback", 1, 3, false, false}},
 	},
 	{
 		// どちらの名前も構成次第で正しい。大事なのは本体を範囲に収めること
 		name: "シグネチャが #ifdef で分岐している",
 		src:  "#ifdef ALT\nvoid DES_cbc_encrypt(int a)\n#else\nvoid DES_ncbc_encrypt(int a)\n#endif\n{\n\treturn;\n}\n",
-		want: []funcSpan{{"DES_ncbc_encrypt", 2, 8, false}}, // 範囲は #ifdef 群の先頭から
+		want: []funcSpan{{"DES_ncbc_encrypt", 2, 8, false, false}}, // 範囲は #ifdef 群の先頭から
 	},
 	{
 		// `#if 1` の裏は構成に依らず死ぬ。生かすと両分岐のブレースを数えて
 		// 深度がずれ、そのファイルの残り全部の関数が消える（openssl の gcm128.c）
 		name: "#if 1 の裏側のブレースを数えない",
 		src:  "void f(void)\n{\n#if 1\n\tif (a) {\n#else\n\tif (b) {\n#endif\n\t}\n}\nvoid g(void)\n{\n}\n",
-		want: []funcSpan{{"f", 1, 9, false}, {"g", 10, 12, false}},
+		want: []funcSpan{{"f", 1, 9, false, false}, {"g", 10, 12, false, false}},
 	},
 	{
 		name: "本体の中の #define のブレースを数えない",
 		src:  "void f(void)\n{\n#define LOCAL(x) do { x; } while (0)\n#define OPEN() {\n\treturn;\n}\nvoid g(void)\n{\n}\n",
-		want: []funcSpan{{"f", 1, 6, false}, {"g", 7, 9, false}},
+		want: []funcSpan{{"f", 1, 6, false, false}, {"g", 7, 9, false, false}},
 	},
 	{
 		// openssl の testutil。`;` の無いマクロ呼び出しが宣言候補に残り、
 		// その中の `==` で次の関数が初期化子扱いになって消えていた
 		name: "セミコロンの無いマクロ呼び出しの直後の関数",
 		src:  "DEFINE_COMPARISON(void *, ptr, eq, ==, \"%p\")\nDEFINE_COMPARISON(void *, ptr, ne, !=, \"%p\")\nint test_ptr_null(const char *file, int line)\n{\n}\n",
-		want: []funcSpan{{"test_ptr_null", 1, 5, false}}, // 範囲はマクロ呼び出しから始まる
+		want: []funcSpan{{"test_ptr_null", 1, 5, false, false}}, // 範囲はマクロ呼び出しから始まる
 	},
 	{
 		// 両方の分岐が `{` を開いて閉じは1つ。数えすぎると深度が1ずれ、
@@ -123,12 +123,12 @@ var scanFuncSpanCases = []styleCase{
 		// 「#else に実装まるごと」は両分岐とも収支0なので巻き込まれない
 		name: "両分岐が同じだけブレースを開く #if",
 		src:  "void f(void)\n{\n#if defined(A) && defined(B)\n\tif (x && z) {\n#else\n\tif (x) {\n#endif\n\t}\n}\nvoid g(void)\n{\n}\n",
-		want: []funcSpan{{"f", 1, 9, false}, {"g", 10, 12, false}},
+		want: []funcSpan{{"f", 1, 9, false, false}, {"g", 10, 12, false, false}},
 	},
 	{
 		name: "#else に実装まるごとの形は落とさない",
 		src:  "#ifdef HAVE_X\nint impl_a(void)\n{\n}\n#else\nint impl_b(void)\n{\n}\n#endif\n",
-		want: []funcSpan{{"impl_a", 2, 4, false}, {"impl_b", 6, 8, false}},
+		want: []funcSpan{{"impl_a", 2, 4, false, false}, {"impl_b", 6, 8, false, false}},
 	},
 	{
 		// openssl の ossl_shim.cc で踏んだ形。`;` の無いマクロ呼び出しが残った
@@ -136,17 +136,17 @@ var scanFuncSpanCases = []styleCase{
 		// `{` が閉じないので、ファイルの残り全部が偽の関数に飲まれていた
 		name: "namespace とマクロ呼び出しを関数と取り違えない",
 		src:  "OPENSSL_MSVC_PRAGMA(comment(lib, ))\nnamespace {\nstatic int helper(int a)\n{\n\treturn a;\n}\n}\n",
-		want: []funcSpan{{"helper", 3, 6, false}},
+		want: []funcSpan{{"helper", 3, 6, false, false}},
 	},
 	{
 		name: "C++ の後置修飾が付いた関数",
 		src:  "int Foo::size() const noexcept\n{\n\treturn n;\n}\n",
-		want: []funcSpan{{"size", 1, 4, false}},
+		want: []funcSpan{{"size", 1, 4, false, false}},
 	},
 	{
 		name: "プロトタイプ宣言は範囲を作らない",
 		src:  "int declared(void);\nint impl(void)\n{\n\treturn 0;\n}\n",
-		want: []funcSpan{{"impl", 2, 5, false}},
+		want: []funcSpan{{"impl", 2, 5, false, false}},
 	},
 }
 

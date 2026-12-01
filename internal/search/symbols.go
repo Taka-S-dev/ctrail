@@ -29,13 +29,13 @@ func extractSymbols(lines []string) []Symbol {
 	return symbolsFromRanges(lines, FunctionRanges(lines))
 }
 
-// symbolsFromRanges は関数の範囲をシンボルにする。初期化子の表は関数ではないので除く。
+// symbolsFromRanges は関数の範囲をシンボルにする。初期化子の表と文法のアクションは関数ではないので除く。
 // 開始行は名前のある行にする（定義の行として索引や ctags が返すのと同じ行）。
 // 戻り値の型だけの行（`static void`）を開始行にすると、名前で引いた定義の行とずれる。
 func symbolsFromRanges(lines []string, frs []FuncRange) []Symbol {
 	out := make([]Symbol, 0, len(frs))
 	for _, fr := range frs {
-		if fr.Table {
+		if fr.Table || fr.Grammar {
 			continue
 		}
 		nl := funcNameLine(lines, fr)

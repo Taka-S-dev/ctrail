@@ -93,10 +93,7 @@ func (e *Engine) paramCallsDepth(ctx context.Context, fn string, n int, near str
 	code := search.CodeLines(sc.lines)
 	reCall := regexp.MustCompile(`(?:^|[^\w.>])(?:\(\s*\*\s*` + regexp.QuoteMeta(pname) + `\s*\)|` + regexp.QuoteMeta(pname) + `)\s*\(`)
 	// シグネチャ（最初の { まで）は飛ばす。`int (*cb)(int)` は宣言で、呼び出しではない
-	body := sc.start
-	for body <= sc.end && body <= len(code) && !strings.Contains(code[body-1], "{") {
-		body++
-	}
+	body := search.BodyOpenLine(code, sc.start, sc.end)
 	var out []paramCall
 	for i := body; i <= sc.end && i <= len(code); i++ {
 		l := code[i-1]

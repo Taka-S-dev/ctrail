@@ -24,9 +24,12 @@ type CallSite struct {
 	Indirect bool   `json:"indirect"`  // 関数ポインタ経由の参照
 	// Table は Func が関数ではなくファイルスコープの初期化子（関数ポインタの表など）の
 	// 変数名であること。Line はその初期化子の開始行
-	Table  bool   `json:"table,omitempty"`
-	Assign bool   `json:"assign,omitempty"` // その語へ書き込んでいる行
-	Text   string `json:"text,omitempty"`   // 呼び出し行のソース（呼び出しか否かを呼び出し側で判断できるように）
+	Table bool `json:"table,omitempty"`
+	// Grammar は Func が関数ではなく、yacc / lex の規則のアクション（grammar.go）であること。
+	// Func は規則の名前（lex はパターン）、Line はアクションの開始行
+	Grammar bool   `json:"grammar,omitempty"`
+	Assign  bool   `json:"assign,omitempty"` // その語へ書き込んでいる行
+	Text    string `json:"text,omitempty"`   // 呼び出し行のソース（呼び出しか否かを呼び出し側で判断できるように）
 	// More は呼び出し元一覧で関数ごとに 1 件へまとめたとき、同じ関数の中のほかの呼び出しの行
 	More []int `json:"more,omitempty"`
 }
@@ -158,8 +161,13 @@ func FindCallers(ctx context.Context, word, dir, glob string) ([]CallSite, bool,
 					continue
 				}
 			}
-			funcName, defLine := code.containingFunc(m.File, lines, m.Line)
+			sp, _ := code.containingSpan(m.File, lines, m.Line)
+			funcName, defLine := sp.Name, sp.Start
 			if funcName == "" || funcName == word {
+				continue
+			}
+			// `struct word map;` や `->word` だけの行は関数の使用ではない
+			if NotFunctionUse(codeLineAt(code, m.File, lines, m.Line, lineText), word, false) {
 				continue
 			}
 			key := funcName + "\x00" + m.File
@@ -197,6 +205,7 @@ func FindCallers(ctx context.Context, word, dir, glob string) ([]CallSite, bool,
 				Line:     defLine,
 				CallLine: m.Line,
 				Indirect: indirect,
+				Grammar:  sp.Grammar,
 				Text:     callSiteText(lines, m.Line),
 			})
 		}
@@ -270,19 +279,13 @@ func FindCallees(_ context.Context, file string, line int, root string) ([]Calle
 	// 「この関数は何を呼んでいるか」を聞くとき、カーソルは本体の中にある
 	funcName := ""
 	code := codeOnlyLines(lines)
-	if sp, ok := enclosingSpan(scanFuncSpans(code), line); ok {
+	if sp, ok := enclosingSpan(fileSpans(file, code), line); ok {
 		// 範囲が分かっているなら、その中の `{` から閉じまでを見る。Start から
 		// ブロックを切り出し直すと、直前に `DECLARE_X(...)` のようなマクロ呼び出しが
 		// 続いているとき Start がそこまで遡っていて、`{` が探索範囲（20 行）の外に
 		// 出て「プロトタイプ」と判定される（実測: openssl engines/e_padlock.c の
 		// padlock_ciphers は 17 行のマクロ呼び出しの後にあり、呼び先が 0 件だった）
-		first := sp.Start
-		for ln := sp.Start; ln <= sp.End && ln <= len(code); ln++ {
-			if strings.Contains(code[ln-1], "{") {
-				first = ln
-				break
-			}
-		}
+		first := BodyOpenLine(code, sp.Start, sp.End)
 		last, truncated := sp.End, false
 		if last-first+1 > analysisBlockMaxLines {
 			last, truncated = first+analysisBlockMaxLines-1, true

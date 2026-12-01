@@ -13,6 +13,10 @@ type funcSpan struct {
 	// Table は関数ではなくファイルスコープの初期化子（`= {`、関数ポインタの表など）。
 	// 名前は変数名。呼ばれる物ではないので、呼び出し元を名前で辿っても見つからない
 	Table bool
+	// Grammar は関数ではなく、yacc / lex の規則に付けたアクション（{ } の中の C のコード。
+	// grammar.go）。名前は yacc なら規則の名前、lex ならパターン。呼ばれる物ではないので、
+	// 呼び出し元を名前で辿らない
+	Grammar bool
 }
 
 // scanFuncSpans はコメント・文字列を落とした行列を1回だけ前向きに走り、
@@ -415,3 +419,23 @@ func lastIdentBefore(d, attr string) string {
 }
 
 var reIdentAll = regexp.MustCompile(`[A-Za-z_]\w*`)
+
+// BodyOpenLine は start〜end（関数の範囲）のうち、本体を開く { のある行を返す（見つからなければ
+// start）。code はコメント・文字列を落とした行。範囲の頭は、前に続く宣言のマクロ呼び出し
+// （`EXTN_FEATURE_FUNCS(4)`）まで遡っていることがあり、その間の #define の本体の { を本体の
+// 始まりと取り違えると、シグネチャの行が呼び出しに数えられる（関数が自分を呼ぶ再帰に見える）。
+// 範囲を作る走査（scanFuncSpans）と同じく、前処理の行とその継続行は読まない。
+func BodyOpenLine(code []string, start, end int) int {
+	cont := false
+	for ln := start; ln <= end && ln <= len(code); ln++ {
+		l := code[ln-1]
+		if cont || isDirectiveLine([]byte(l)) {
+			cont = endsWithContinuation(l)
+			continue
+		}
+		if strings.Contains(l, "{") {
+			return ln
+		}
+	}
+	return start
+}

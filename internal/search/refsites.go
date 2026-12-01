@@ -233,7 +233,7 @@ func keepCallers(sites []CallSite, word string) []CallSite {
 	out := sites[:0:0]
 	seen := map[string]int{}
 	for _, s := range sites {
-		key, ok := callerKey(&s, word, reDecl)
+		key, ok := callerKey(&s, word, reDecl, s.Text)
 		if !ok {
 			continue
 		}
@@ -276,11 +276,21 @@ var reTraceEvent = regexp.MustCompile(`^\s*(?:TRACE_EVENT\w*|DEFINE_EVENT\w*|DEC
 // keepCallers と逐次版 resolveCallerSites の両方がここを通る（規則が2か所に
 // あると必ずずれる）。ファイルスコープの登録箇所は行ごとに残し、指す行を
 // 登録の行にする副作用も持つ。
-func callerKey(s *CallSite, word string, reDecl *regexp.Regexp) (string, bool) {
+// codeLine はその行のコメント・文字列を落としたもの。名前が関数を指していない出現だけの
+// 行（`struct word map;`、`->word`）は、畳む前にここで外す（NotFunctionUse）。
+func callerKey(s *CallSite, word string, reDecl *regexp.Regexp, codeLine string) (string, bool) {
 	if s.Func == word {
 		return "", false
 	}
+	if NotFunctionUse(codeLine, word, s.Func == "") {
+		return "", false
+	}
 	if s.Func == "" {
+		// 文法のファイルの、アクションの外での出現は、規則の並び（トークンや規則の名前）か
+		// 前置きの宣言で、関数の登録ではない
+		if IsGrammarFile(s.File) {
+			return "", false
+		}
 		if reDecl.MatchString(s.Text) {
 			return "", false // 関数の外で 語( の形 = プロトタイプ宣言・定義行
 		}
@@ -325,9 +335,9 @@ func resolveCallerSites(hits []DefHit, word string, limit int) ([]CallSite, bool
 			continue
 		}
 		sp, _ := code.containingSpan(h.File, lines, h.Line)
-		s := CallSite{Func: sp.Name, File: h.File, Line: sp.Start, Table: sp.Table,
+		s := CallSite{Func: sp.Name, File: h.File, Line: sp.Start, Table: sp.Table, Grammar: sp.Grammar,
 			CallLine: h.Line, Text: callSiteText(lines, h.Line)}
-		key, ok := callerKey(&s, word, reDecl)
+		key, ok := callerKey(&s, word, reDecl, codeLineAt(code, h.File, lines, h.Line, s.Text))
 		if !ok {
 			continue
 		}
@@ -524,6 +534,7 @@ func rgRefSites(ctx context.Context, word, dir, glob string, limit int, terms []
 			File:     m.File,
 			Line:     sp.Start,
 			Table:    sp.Table,
+			Grammar:  sp.Grammar,
 			CallLine: m.Line,
 			Text:     strings.TrimSpace(callSiteText(lines, m.Line)),
 		}

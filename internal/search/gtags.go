@@ -1048,7 +1048,7 @@ func ResolveRefSites(hits []DefHit, word string) []CallSite {
 		}
 		sp, _ := code.containingSpan(h.File, lines, h.Line)
 		results = append(results, CallSite{
-			Func: sp.Name, File: h.File, Line: sp.Start, Table: sp.Table,
+			Func: sp.Name, File: h.File, Line: sp.Start, Table: sp.Table, Grammar: sp.Grammar,
 			CallLine: h.Line, Text: callSiteText(lines, h.Line),
 		})
 	}

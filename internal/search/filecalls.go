@@ -19,18 +19,12 @@ func FileCalls(file string) ([]string, []FuncCalls, error) {
 	}
 	code := codeOnlyLines(lines)
 	var out []FuncCalls
-	for _, sp := range scanFuncSpans(code) {
+	for _, sp := range fileSpans(file, code) {
 		if sp.Table {
 			continue
 		}
 		// 本体は最初の { から（シグネチャを読むと関数自身が呼び出し先になる）
-		first := sp.Start
-		for ln := sp.Start; ln <= sp.End && ln <= len(code); ln++ {
-			if strings.Contains(code[ln-1], "{") {
-				first = ln
-				break
-			}
-		}
+		first := BodyOpenLine(code, sp.Start, sp.End)
 		calls := scanCalleesIn(lines, code, first, sp.End)
 		// `int f(void) {` のように { がシグネチャと同じ行にあると、その行の f( を拾う
 		kept := calls[:0]
