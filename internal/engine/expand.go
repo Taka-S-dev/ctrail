@@ -228,8 +228,13 @@ func (lk *macroLookup) entry(name string) *lookupEntry {
 	return en
 }
 
+// headerMacroWords は cKeyword にあるが、C11 / C99 では標準ヘッダの #define で作られる名前
+// （<assert.h> の static_assert、<stdalign.h> の alignof、<stdbool.h> の bool true false）。
+// ツリーが自分で #define していれば（Linux の build_bug.h の static_assert）、それで展開する。
+var headerMacroWords = map[string]bool{"static_assert": true, "alignof": true, "bool": true, "true": true, "false": true}
+
 func (lk *macroLookup) get(name string) (*ppMacro, bool) {
-	if cKeyword[name] || name == "__VA_ARGS__" || name == "__VA_OPT__" {
+	if cKeyword[name] && !headerMacroWords[name] || name == "__VA_ARGS__" || name == "__VA_OPT__" {
 		return nil, false
 	}
 	en := lk.entry(name)
