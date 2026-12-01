@@ -100,7 +100,8 @@ var logValue = regexp.MustCompile(`"[^"]*"|'[^']*'|(?:[\w.~-]*/){2,}[\w.~-]*|/[\
 var logSep = regexp.MustCompile(`["':]`)
 
 // reFmtCut は書式として貼られた文の値の置き場（%s、%lu、%m）。
-var reFmtCut = regexp.MustCompile(`%[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*)?)?(?:hh|h|ll|l|L|q|j|z|Z|t)?[A-Za-z%]`)
+// カーネルの %pV %pI4 %pad も 1 つの置き場として切る（印の文字を断片に残さない）。
+var reFmtCut = regexp.MustCompile(`%[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*)?)?(?:hh|h|ll|l|L|q|j|z|Z|t)?(?:p[A-Z]\w*|p[abdeghimrstx][A-Za-z0-9]{0,3}|[A-Za-z%])`)
 
 var logPunct = regexp.MustCompile(`[.,;()\[\]{}=/]`)
 
@@ -129,7 +130,7 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 	var cands []logCand
 	// 長い断片から探し、全部の合う書式が無ければ、短い断片まで広げて探し直す
 	// （"r/w with ordered data mode" の with 以降は %s に入った値で、ソースには無い）
-	for pass := 0; pass < 3; pass++ {
+	for pass := 0; pass < 4; pass++ {
 		var pieces []string
 		for _, p := range logPieces(text, isFormat, pass) {
 			if !searched[p] {
@@ -229,6 +230,12 @@ func (e *Engine) logCandidates(ctx context.Context, dir, text string, isFormat b
 		if len(cands)+len(seen) >= logsiteMaxStmts {
 			break
 		}
+		// 断片が文字列の中にありうる行だけを読む（前に " が無い行は、コメントかコード）。
+		// 短い断片（"distance"）はコメントやコードにも大量に当たり、そのファイルを
+		// 全部字句に分けると数百ファイルを読むことになる
+		if !pieceAfterQuote(m.Text, esc) {
+			continue
+		}
 		toks, ok := files[m.File]
 		if !ok {
 			lines, err := search.CachedLines(m.File)
@@ -258,6 +265,16 @@ func (e *Engine) logCandidates(ctx context.Context, dir, text string, isFormat b
 		}
 	}
 	return cands, nil
+}
+
+// pieceAfterQuote は line の中に、前に " がある所で断片のどれかが出るか。
+// 行の頭から始まる文字列の続き（\ で行をまたぐ文字列）は数えない（まれ）。
+func pieceAfterQuote(line string, pieces []string) bool {
+	q := strings.IndexByte(line, '"')
+	if q < 0 {
+		return false
+	}
+	return containsAny(line[q+1:], pieces)
 }
 
 func containsAny(s string, subs []string) bool {
@@ -300,6 +317,8 @@ func collapseSpace(s string) string {
 // logPieces は rg で探す断片を選ぶ。値と区切りで切った残りのうち、長いものから
 // 3 つまで（一番長いものの半分より短いものは、当たりが多すぎるので探さない）。
 // pass 1 からは短い断片も（6 つまで）、pass 2 では . , ( ) / = でも切る。
+// pass 3 では、語の並びの頭と尻を断片にする（%s に入った値が数字を含まない
+// ただの語のとき: "CMA area reserved could not be activated" の reserved）。
 func logPieces(text string, isFormat bool, pass int) []string {
 	var cut [][]int
 	if isFormat {
@@ -323,6 +342,9 @@ func logPieces(text string, isFormat bool, pass int) []string {
 	}
 	runs = append(runs, text[last:])
 	var frags []string
+	if pass == 3 {
+		return wordRunPieces(runs)
+	}
 	for _, r := range runs {
 		for _, f := range logSep.Split(r, -1) {
 			sub := []string{f}
@@ -343,6 +365,42 @@ func logPieces(text string, isFormat bool, pass int) []string {
 	seen := map[string]bool{}
 	for _, f := range frags {
 		if pass == 0 && (len(out) == logsiteMaxPieces || len(f)*2 < len(frags[0])) || len(out) == 2*logsiteMaxPieces {
+			break
+		}
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// logsiteMaxWordPieces は pass 3 で探す断片の数の上限。rg は断片をまとめて 1 回で探すので、
+// 数より、短い断片が当てる行の数のほうが効く（その行は文字列の中かを確かめてから読む）
+const logsiteMaxWordPieces = 16
+
+// wordRunPieces は区切りで切った各並びの、語の頭の並びと尻の並び（2 語以上、12 文字以上）を、
+// 長いものから返す。値がただの語（%s）のとき、その語の前と後ろのどちらかがソースの文字列に
+// そのまま出ている。
+func wordRunPieces(runs []string) []string {
+	var frags []string
+	for _, r := range runs {
+		for _, f := range logSep.Split(r, -1) {
+			ws := strings.Fields(f)
+			for k := 2; k < len(ws); k++ {
+				for _, p := range []string{strings.Join(ws[:k], " "), strings.Join(ws[len(ws)-k:], " ")} {
+					if len(p) >= 12 && letters(p) >= 8 {
+						frags = append(frags, p)
+					}
+				}
+			}
+		}
+	}
+	sort.SliceStable(frags, func(i, j int) bool { return len(frags[i]) > len(frags[j]) })
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range frags {
+		if len(out) == logsiteMaxWordPieces {
 			break
 		}
 		if !seen[f] {
@@ -492,7 +550,9 @@ func logStatement(toks []search.CTok, k int) logStmt {
 			st.specs++
 			st.format += p.Spec
 		} else {
-			st.format += p.Lit
+			// 文字の % は書式の中では %% と書かれている。そのまま見せると "(%.1f%)" のように、
+			// ソースに無い書式に見える
+			st.format += strings.ReplaceAll(p.Lit, "%", "%%")
 		}
 	}
 	// 文の始まりまで戻りながら、書式を囲む呼び出しを内側から集める

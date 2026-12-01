@@ -221,6 +221,15 @@ func ParsePrintf(s string) []FmtPart {
 				}
 				spec += s[last:j]
 				last = j
+			} else if j < len(s) && strings.IndexByte(kernelPtrExt, s[j]) >= 0 {
+				// 小文字の印（%pa %pad %pd2 %pe %pg %phN %pI4 %ps %ptR）は、その後ろの
+				// 英数字を 3 文字まで含める（%pages のような書き方はまず無い）
+				j++
+				for k := 0; k < 3 && j < len(s) && isIdentChar(s[j]) && s[j] != '_'; k++ {
+					j++
+				}
+				spec += s[last:j]
+				last = j
 			}
 			class = 's'
 		default:
@@ -243,3 +252,6 @@ func HasPrintfSpec(s string) bool {
 	}
 	return false
 }
+
+// kernelPtrExt は Linux の printk で %p の後ろに付く、小文字で始まる印の頭の文字。
+const kernelPtrExt = "abdeghimrstx"

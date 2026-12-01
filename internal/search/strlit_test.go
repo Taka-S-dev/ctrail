@@ -54,6 +54,17 @@ func TestParsePrintf(t *testing.T) {
 	if strings.Join(got, "|") != want {
 		t.Errorf("got  %s\nwant %s", strings.Join(got, "|"), want)
 	}
+	// カーネルの %p の小文字の印は、後ろの英数字ごと 1 つの値
+	ps = ParsePrintf("at %pad, %ps+%pe.")
+	got = nil
+	for _, p := range ps {
+		if p.Spec != "" {
+			got = append(got, p.Spec)
+		}
+	}
+	if strings.Join(got, "|") != "%pad|%ps|%pe" {
+		t.Errorf("kernel pointer specs: %q", got)
+	}
 	if HasPrintfSpec("50% done") || !HasPrintfSpec("got %d rows") {
 		t.Error("HasPrintfSpec")
 	}

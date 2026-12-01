@@ -39,6 +39,18 @@ other(const char *path)
 	elog(LOG, "could not open file \"%s\" for reading: %m", path);
 }
 `,
+	"mm/cma.c": `#define pr_fmt(fmt) "cma: " fmt
+
+static void cma_activate_area(struct cma *cma)
+{
+	pr_err("CMA area %s could not be activated\n", cma->name);
+}
+
+static void report_pct(double pct, void *addr)
+{
+	elog(LOG, "wrote buffers (%.1f%%) at %pad", pct, addr);
+}
+`,
 	"xlog.c": `#include <inttypes.h>
 
 void
@@ -273,5 +285,30 @@ func TestLogsiteRetriesShorterPieces(t *testing.T) {
 	h := r.Hits[0]
 	if h.File != "fs/super.c" || h.Func != "ext4_fill_super" || !h.Full || h.Level != "KERN_INFO" || h.Call != "ext4_msg" {
 		t.Fatalf("top %+v (pieces %q)", h, r.Pieces)
+	}
+}
+
+// %s に入った値が数字を含まないただの語でも、その前後の語の並びで探し当てる
+func TestLogsitePlainWordValue(t *testing.T) {
+	e := logEngine(t)
+	for _, text := range []string{
+		"[    0.123456] cma: CMA area reserved could not be activated",
+		"CMA area foo could not be activated",
+	} {
+		r := logsite(t, e, text)
+		h := r.Hits[0]
+		if h.File != "mm/cma.c" || !h.Full {
+			t.Errorf("%q: top %+v (pieces %q)", text, h, r.Pieces)
+		}
+	}
+}
+
+// 文字の % は書式として見せるとき %% に戻す。%pad（カーネルの %p の小文字の印）は 1 つの値
+func TestLogsiteFormatKeepsPercentAndKernelPointer(t *testing.T) {
+	e := logEngine(t)
+	r := logsite(t, e, "wrote buffers (7.5%) at 0x00000000ffe00000")
+	h := r.Hits[0]
+	if h.Format != "wrote buffers (%.1f%%) at %pad" || !h.Full {
+		t.Errorf("top %+v", h)
 	}
 }
