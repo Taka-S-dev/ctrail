@@ -372,6 +372,7 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 		res.Hint = "no definition found; the callers were looked up by name only. " + def.Hint
 	}
 	e.noteImpact(ctx, &res)
+	e.impactNameLines(res.Levels)
 	res.CompiledOut = droppedBuilt(ctx)
 	return res, nil
 }

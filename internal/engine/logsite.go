@@ -955,7 +955,7 @@ func (e *Engine) logHit(c logCand) LogHit {
 			if fr.Table {
 				h.Table = fr.Name
 			} else {
-				h.Func, h.FuncAt = fr.Name, fr.Start
+				h.Func, h.FuncAt = fr.Name, search.NameLine(c.file, fr.Start, fr.Name)
 			}
 		}
 	}

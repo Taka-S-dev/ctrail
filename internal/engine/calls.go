@@ -567,6 +567,7 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 		res.Hint = e.unknownSymbol(ctx, name)
 		res.Unknown = res.Hint != ""
 	}
+	e.callerNameLines(res.Callers)
 	return res, nil
 }
 
