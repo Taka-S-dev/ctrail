@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
@@ -40,5 +41,36 @@ func TestPathKeysFunctionsByFile(t *testing.T) {
 	}
 	if im.Total > 5 || !im.Truncated {
 		t.Errorf("impact to --limit 5: total=%d truncated=%v", im.Total, im.Truncated)
+	}
+}
+
+// 始まりの関数の定義が無ければ探さず、「全部探した」とは言わずに定義が無いと言う。
+// 探したときは、どこまで探したか（関数の数、段の数、時間）を返す。
+func TestPathSaysWhatItSearched(t *testing.T) {
+	if !search.GtagsInPath() {
+		t.Skip("gtags is not installed")
+	}
+	if _, _, ok := findCtagsBin(); !ok {
+		t.Skip("ctags is not installed")
+	}
+	e, _ := scenarioTree(t, filepath.Join("testdata", "scenarios", "path_stops"))
+	ctx := context.Background()
+	r, err := e.Path(ctx, "no_such_fn", "target", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Found || r.Visited != 0 || !strings.Contains(r.Hint, "no_such_fn has no definition") || strings.Contains(r.Hint, "every function") {
+		t.Errorf("undefined start: found=%v visited=%d hint=%q", r.Found, r.Visited, r.Hint)
+	}
+	r, err = e.Path(ctx, "start", "target", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Found || r.Visited == 0 || r.Elapsed == "" || !r.PointerSearch || r.DepthDown == 0 {
+		t.Errorf("start -> target: found=%v visited=%d elapsed=%q pointers=%v down=%d", r.Found, r.Visited, r.Elapsed, r.PointerSearch, r.DepthDown)
+	}
+	// 外の関数に渡した関数は辿ったと言い、外の関数への呼び出しは辿っていないと言う
+	if !strings.Contains(r.Hint, "passed to functions outside the tree") || !strings.Contains(r.Hint, "not defined in the tree were not followed") {
+		t.Errorf("start -> target hint: %q", r.Hint)
 	}
 }

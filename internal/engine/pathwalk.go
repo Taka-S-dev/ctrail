@@ -29,7 +29,7 @@ type pathState struct {
 	stores  map[string][]memberStore     // メンバー → 名前で関数を入れている所
 	posTab  map[string][]posTarget       // 型|メンバー → 位置で並べた表で入っている関数
 	objects map[string][]string          // 表の名前|メンバー → その表に入っている関数（無ければ nil）
-	macros  map[string][]string          // マクロ → 本体で呼んでいる関数
+	macros  map[string]pathMacroInfo     // マクロ → 本体で呼んでいる関数など
 	callers map[string][]search.CallSite // 型|メンバー|表 → そのメンバーを通して呼んでいる所
 	raw     map[string][]search.CallSite // メンバー → そこへ書き込んでいる行（先に並列で引いたもの）
 	// bounds は関数ポインタも辿る探索で、行き先を引けなかった呼び出し（経路が途切れた所）。
@@ -38,6 +38,25 @@ type pathState struct {
 	seenBound map[string]bool
 	// avoid は通らない関数の名前（path --all が、見つけた経路の途中を外して別の経路を探す）
 	avoid map[string]bool
+	// stops は探索が先へ進めなかった呼び出し（種類|名前|渡した関数ごとに数える）。seenStop は数えた行
+	stops    map[string]*PathStop
+	seenStop map[string]bool
+}
+
+// addStop は先へ進めなかった呼び出しを 1 つ数える（同じ行の同じ名前は一度だけ）。
+// passed は、関数を引数に受け取る呼び出しなら、渡している関数。
+func (ps *pathState) addStop(kind, name, passed, fn, file string, line int, text string) {
+	site := kind + "|" + name + "|" + passed + "|" + file + ":" + strconv.Itoa(line)
+	if ps.seenStop[site] {
+		return
+	}
+	ps.seenStop[site] = true
+	key := kind + "|" + name + "|" + passed
+	if st, ok := ps.stops[key]; ok {
+		st.Count++
+		return
+	}
+	ps.stops[key] = &PathStop{Kind: kind, Name: name, Passed: passed, Func: fn, File: file, Line: line, Text: text, Count: 1}
 }
 
 func newPathState() *pathState {
@@ -46,7 +65,9 @@ func newPathState() *pathState {
 		stores:    map[string][]memberStore{},
 		posTab:    map[string][]posTarget{},
 		objects:   map[string][]string{},
-		macros:    map[string][]string{},
+		macros:    map[string]pathMacroInfo{},
+		stops:     map[string]*PathStop{},
+		seenStop:  map[string]bool{},
 		callers:   map[string][]search.CallSite{},
 		raw:       map[string][]search.CallSite{},
 		seenBound: map[string]bool{},
@@ -130,7 +151,13 @@ func lineAt(abs string, line int) string {
 	return search.CodeLines(lines[line-1 : line])[0]
 }
 
-func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet, name, file, dir, goal string, truncated *bool, withPtr bool) []pathEdge {
+// meets は、上から見つけた関数かどうか（出会う所）。呼び出し先が多くて枠（pathCalleeFanout）を
+// 超えても、出会う所への段は捨てない（捨てると、短い経路を見落として長い経路を返す）。
+//
+// ツリーに定義の無い名前を呼んでいる所は、先へ進めなかった所として ps に数える。ツリーの外の
+// 関数にツリーの中の関数を渡している所（`get_tree_bdev(fc, ext4_fill_super)`）は、withPtr の
+// ときは渡した関数への段（確かさは low）にする。外の関数がそれを呼び返すかは読めない。
+func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet, name, file, dir, goal string, truncated *bool, withPtr bool, meets func(name, file string) bool) []pathEdge {
 	def, ok := e.pathDef(ctx, name, file, dir)
 	if !ok {
 		return nil
@@ -143,14 +170,20 @@ func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet
 	sc := scopeAt(abs, def.Line)
 	// 行き先そのものへの段は枠で切らない。直接の呼び出しと関数ポインタの行き先は、
 	// 別々の枠で数える（直接の呼び出しが多くても、ポインタを通す呼び出しを捨てない）
-	var toGoal, direct, viaPtr []pathEdge
+	var toGoal, direct, viaPtr, over []pathEdge
 	addDirect := func(ed pathEdge) {
 		if ed.peer == goal {
 			toGoal = append(toGoal, ed)
 			return
 		}
 		if len(direct) == pathCalleeFanout {
+			if meets != nil && meets(ed.peer, ed.peerFile) {
+				toGoal = append(toGoal, ed)
+				return
+			}
 			*truncated = true
+			ed.overflow = true
+			over = append(over, ed)
 			return
 		}
 		direct = append(direct, ed)
@@ -178,6 +211,9 @@ func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet
 				continue
 			}
 			targets, _ := e.pointerTargets(ctx, sc, h.Name)
+			if len(targets) == 0 {
+				ps.addBound(Boundary{Func: name, File: def.File, Line: h.CallLine, Member: h.Name, Text: text, Local: true})
+			}
 			for _, tg := range targets {
 				peerFile := e.reaches(ctx, e.linkageOf(ctx, tg), def.File)
 				ed := pathEdge{peer: tg, file: def.File, callLine: h.CallLine, text: text, peerFile: peerFile, via: h.Name}
@@ -207,39 +243,126 @@ func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet
 				continue
 			}
 			// 関数の定義が無い名前は前線に入れない。マクロなら本体で呼んでいる関数へつなぐ
-			for _, fn := range e.pathMacroCallees(ctx, ps, h.Name) {
+			mi := e.pathMacro(ctx, ps, h.Name)
+			for _, fn := range mi.fns {
 				if fn == name {
 					continue
 				}
 				addDirect(pathEdge{peer: fn, file: def.File, callLine: h.CallLine, text: text, peerFile: e.reaches(ctx, e.linkageOf(ctx, fn), def.File)})
 			}
+			if mi.pasted {
+				ps.addStop(StopPasted, h.Name, "", name, def.File, h.CallLine, text)
+			}
+			if mi.defined || likelyTrivial(h.Name, "") {
+				continue
+			}
+			// ツリーに定義の無い名前（ツリーの外の関数か、外のマクロ）
+			cbs := e.passedFuncs(ctx, abs, h.CallLine, h.Name, sc)
+			if len(cbs) == 0 {
+				kind := StopOutside
+				if macroLikeName(h.Name) {
+					kind = StopOutsideMacro
+				}
+				ps.addStop(kind, h.Name, "", name, def.File, h.CallLine, text)
+				continue
+			}
+			for _, cb := range cbs {
+				ps.addStop(StopCallback, h.Name, cb, name, def.File, h.CallLine, text)
+				if !withPtr {
+					continue
+				}
+				ed := pathEdge{peer: cb, file: def.File, callLine: h.CallLine, text: text, via: viaCallback + h.Name,
+					peerFile: e.reaches(ctx, e.linkageOf(ctx, cb), def.File)}
+				if cb == goal {
+					toGoal = append(toGoal, ed)
+				} else {
+					viaPtr = append(viaPtr, ed)
+				}
+			}
 		}
 	}
-	return append(append(toGoal, direct...), viaPtr...)
+	return append(append(append(toGoal, direct...), viaPtr...), over...)
 }
 
-// pathMacroCallees はマクロ name の本体で呼んでいる関数（索引に定義のあるもの）を返す。
-func (e *Engine) pathMacroCallees(ctx context.Context, ps *pathState, name string) []string {
-	if fns, ok := ps.macros[name]; ok {
-		return fns
+// viaCallback は、ツリーの外の関数に渡した関数への段の印（pathEdge.via、Step.Via の頭）。
+const viaCallback = "callback "
+
+// passedFuncs は file の line 行の name(...) の呼び出しに、引数としてそのまま渡している
+// ツリーの中の関数（`f`、`&f`、`(cast)f`）を返す。引数やローカル変数は除く。
+func (e *Engine) passedFuncs(ctx context.Context, abs string, line int, name string, sc funcScope) []string {
+	args, ok := callArgs(abs, line, name)
+	if !ok {
+		return nil
 	}
-	var fns []string
-	if !likelyTrivial(name, "") {
-		for _, h := range e.indexDefs(ctx, name) {
-			if h.Kind != "define" {
-				continue
-			}
-			abs := e.Abs(h.File)
-			line, ok := indexLine(abs, name, h)
-			if !ok {
-				continue
-			}
-			fns = e.macroCallees(ctx, name, Loc{File: e.Rel(abs), Line: line})
-			break
+	var out []string
+	for _, a := range args {
+		m := rePassedFunc.FindStringSubmatch(strings.TrimSpace(a))
+		if m == nil || sc.isLocal(m[1]) || cKeyword[m[1]] {
+			continue
+		}
+		if len(e.linkageOf(ctx, m[1]).defs) == 0 {
+			continue
+		}
+		out = append(out, m[1])
+	}
+	return out
+}
+
+var rePassedFunc = regexp.MustCompile(`^(?:\([^()]*\)\s*)*&?\s*\(?\s*([A-Za-z_]\w*)\s*\)?$`)
+
+// macroLikeName は名前が大文字だけ（数字と _ は問わない）で書かれているか。ツリーに
+// 定義の無い名前のうち、これはマクロだろうとして分ける。
+func macroLikeName(name string) bool {
+	letter := false
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return false
+		case r >= 'A' && r <= 'Z':
+			letter = true
 		}
 	}
-	ps.macros[name] = fns
-	return fns
+	return letter
+}
+
+// pathMacroInfo は path が見るマクロの控え。
+type pathMacroInfo struct {
+	fns     []string // 本体で呼んでいる関数（索引に定義のあるもの）
+	defined bool     // ツリーに #define がある
+	pasted  bool     // 本体で ## を使って名前を組み立てている
+}
+
+// rePastedCall は、## でつないだ名前を呼んでいる所（`name##_init(x)`、`do_##op(x)`）。
+// 変数の名前を作るだけの ## （`var##__state`）は呼び出しではないので見ない。
+var rePastedCall = regexp.MustCompile(`\w\s*##\s*\w+\s*\(|##\s*\w+\s*\(`)
+
+// pathMacro はマクロ name を引いて控える。ツリーに #define の無い名前は defined が false。
+func (e *Engine) pathMacro(ctx context.Context, ps *pathState, name string) pathMacroInfo {
+	if mi, ok := ps.macros[name]; ok {
+		return mi
+	}
+	var mi pathMacroInfo
+	for _, h := range e.indexDefs(ctx, name) {
+		if h.Kind != "define" {
+			continue
+		}
+		mi.defined = true
+		if likelyTrivial(name, "") {
+			break
+		}
+		abs := e.Abs(h.File)
+		line, ok := indexLine(abs, name, h)
+		if !ok {
+			continue
+		}
+		if d, ok := macroAt(abs, line); ok && d.Name == name {
+			mi.pasted = rePastedCall.MatchString(d.Body)
+		}
+		mi.fns = e.macroCallees(ctx, name, Loc{File: e.Rel(abs), Line: line})
+		break
+	}
+	ps.macros[name] = mi
+	return mi
 }
 
 // pathPointerEdges は、関数ポインタのメンバーを通す呼び出し h の行き先を返す。2 つ目の

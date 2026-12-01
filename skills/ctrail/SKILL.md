@@ -156,9 +156,14 @@ Rows in `callers`, `callees`, `refs`, `path` and `impact` carry markers:
 - `path` rates each hop `high`/`medium`/`low` and the path by its weakest hop. `high` means
   the next definition is pinned down, not that the call runs: a path is a chain in the code,
   not proof it executes. `low` also marks a pointer hop joined by member name with an unknown
-  holder type, and two calls under `#if X` and `#if !X` on one path. With no path,
-  it lists the calls through function pointers whose targets it could not find (run
-  `targets FILE:LINE` on them), or says it searched every reachable function.
+  holder type, a function passed to a function outside the tree (`get_tree_bdev(fc, f)`,
+  assumed to call it back), and two calls under `#if X` and `#if !X` on one path. With no
+  path (or only a pointer path) it lists where the search stopped: pointer calls with no known
+  target (run `targets FILE:LINE` on them), calls to functions or macros not defined in the
+  tree, `##`-built names, and functions passed to outside functions. The `searched:` line
+  says how far it went; "stopped by the visits/time budget" or "followed only in part" means
+  a path may still exist. If FROM has no definition it says so and searches nothing: try
+  `callers TO --depth 3`.
 
 ## Bug hunting
 

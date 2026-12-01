@@ -43,6 +43,24 @@ func TestPathLongerThanDepthIsNotThroughPointers(t *testing.T) {
 	}
 }
 
+// 直接の呼び出しだけの探索が切れていれば「直接の経路は無い」と言わず、どこまで探したかを言う
+func TestPathPointerRouteAfterCutDirectSearch(t *testing.T) {
+	r := engine.PathResult{From: "a", To: "c", Found: true, Hops: 2, ViaPointers: true, DirectTruncated: true, DirectDepth: 4,
+		Truncated: true, Visited: 70, DepthDown: 2, DepthUp: 1, Elapsed: "1.2s", PointerSearch: true,
+		Path: []engine.Step{{Func: "a", File: "x.c", CallLine: 3, Via: ".m"}, {Func: "b", File: "x.c", CallLine: 9}, {Func: "c"}}}
+	out := Path(r)
+	if strings.Contains(out, "(no direct call chain)") || !strings.Contains(out, "direct search was cut short") {
+		t.Errorf("header: %q", out)
+	}
+	if !strings.Contains(out, "searched: 70 function(s), 2 level(s) down from a and 1 up from c, 1.2s") {
+		t.Errorf("searched line: %q", out)
+	}
+	r.DirectTruncated = false
+	if out := Path(r); !strings.Contains(out, "no direct call chain within 4 hop(s)") {
+		t.Errorf("header without a cut: %q", out)
+	}
+}
+
 func TestRefsSaysWhatWasLeftOut(t *testing.T) {
 	out := References(engine.RefResult{Word: "x", Refs: []engine.Ref{{File: "a.c", Line: 1, Text: "p->x = 1;"}}, Unsure: 3})
 	if !strings.Contains(out, "3 use(s) of .x") {

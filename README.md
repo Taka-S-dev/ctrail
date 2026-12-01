@@ -201,8 +201,15 @@ comes back as a tool error, not as an empty answer.
   (`not visible`, with the reason), however few candidates there are.
 - `path` rates each hop by how well the next definition is pinned down, not by whether the
   call runs: a path is a chain in the code, not proof that it executes. `low` also covers a
-  function-pointer hop joined by member name when the holder's type is unknown, and two calls
-  on one path under `#if X` and `#if !X`.
+  function-pointer hop joined by member name when the holder's type is unknown, a function
+  passed to a function outside the tree (`get_tree_bdev(fc, fill_super)`: taken as calling it
+  back), and two calls on one path under `#if X` and `#if !X`. `path` tries direct calls
+  first and prefers the shortest chain with the fewest pointer hops. It ends with a
+  `searched:` line (functions, levels from each end, time, and whether a budget stopped it).
+  With no path, or only a pointer path, it lists where the search could not go on: pointer
+  calls with no known target, calls to functions or macros not defined in the tree, macros
+  that build the called name with `##`, and functions passed to outside functions. If FROM
+  has no definition, it says so instead of searching.
 - C/C++ files are told by extension, the same for every command: sources `.c .cc .cpp .cxx
   .c++`, headers `.h .hh .hpp .hxx .h++` (case ignored), and `.inc .inl .ipp .tcc` fragments,
   which are read for `#include` but not counted when judging whether the index is stale.

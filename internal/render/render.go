@@ -725,13 +725,15 @@ func writeIndirect(b *buf, calls []engine.IndirectCall, indent, file string) {
 func Path(r engine.PathResult) string {
 	var b buf
 	if !r.Found {
-		b.line("no path from %s to %s within %d hop(s) (visited %d)", r.From, r.To, r.Hops, r.Visited)
-		if len(r.Boundaries) > 0 {
-			b.line("the call chains end at these calls through function pointers (their targets could not be found):")
-			for _, x := range r.Boundaries {
-				b.line("  %s  %s  ->%s(  %s", x.Func, loc(x.File, x.Line), x.Member, clip(x.Text, 90))
-			}
+		if r.Visited == 0 && r.Hops == 0 {
+			// 探さなかった（始まりの定義が無いなど）。理由は言い添えにある
+			b.line("no path from %s to %s (not searched)", r.From, r.To)
+			b.hint(r.Hint)
+			return b.String()
 		}
+		b.line("no path from %s to %s within %d hop(s) (visited %d)", r.From, r.To, r.Hops, r.Visited)
+		pathStops(&b, r)
+		pathSearched(&b, r)
 		b.hint(r.Hint)
 		return b.String()
 	}
@@ -740,7 +742,12 @@ func Path(r engine.PathResult) string {
 		conf = ", confidence " + r.Confidence
 	}
 	if r.ViaPointers {
-		conf += "; through function pointers (no direct call chain)"
+		// 直接の呼び出しだけの探索が枠や上限で切れていれば、直接の経路が無いとは言えない
+		if r.DirectTruncated {
+			conf += "; through function pointers (no direct call chain was found, but the direct search was cut short, so one may exist)"
+		} else {
+			conf += fmt.Sprintf("; through function pointers (no direct call chain within %d hop(s))", r.DirectDepth)
+		}
 	}
 	b.line("path %s -> %s: %d hop(s)%s", r.From, r.To, r.Hops, conf)
 	width := 0
@@ -760,11 +767,84 @@ func Path(r engine.PathResult) string {
 		}
 		b.line("  %-*s  %s  %s%s%s", width, s.Func, loc(s.File, s.CallLine), clip(s.Text, 100), cond(s.Cond), weak)
 	}
+	if r.ViaPointers {
+		pathStops(&b, r)
+	}
+	pathSearched(&b, r)
 	if r.Truncated {
-		b.line("hint: the search budget ran out on some branches; a shorter path may exist")
+		b.line("hint: the search was cut short on some branches (see the searched line); a shorter path may exist")
 	}
 	b.hint(r.Hint)
 	return b.String()
+}
+
+// pathSearched は path がどこまで探したか（関数の数、段の数、時間、止めた上限）を 1 行で言う。
+func pathSearched(b *buf, r engine.PathResult) {
+	if r.Visited == 0 {
+		return
+	}
+	s := fmt.Sprintf("searched: %d function(s), %d level(s) down from %s and %d up from %s", r.Visited, r.DepthDown, r.From, r.DepthUp, r.To)
+	if r.Elapsed != "" {
+		s += ", " + r.Elapsed
+	}
+	if r.PointerSearch {
+		s += "; also through function pointers"
+	}
+	switch {
+	case r.StoppedBy != "":
+		s += "; stopped by the " + r.StoppedBy + " budget"
+	case r.Truncated:
+		s += "; budget not reached, but functions with many calls or callers were followed only in part"
+	default:
+		s += "; budget not reached"
+	}
+	b.line("%s", s)
+}
+
+// pathStops は探索が先へ進めなかった呼び出しを、種類ごとに短く並べる。
+func pathStops(b *buf, r engine.PathResult) {
+	if len(r.Boundaries) > 0 {
+		b.line("the call chains end at these calls through function pointers (their targets could not be found):")
+		for _, x := range r.Boundaries {
+			call := "->" + x.Member + "("
+			if x.Local {
+				call = x.Member + "("
+			}
+			b.line("  %s  %s  %s  %s", x.Func, loc(x.File, x.Line), call, clip(x.Text, 90))
+		}
+	}
+	groups := []struct{ kind, title string }{
+		{engine.StopCallback, "functions passed to functions outside the tree (followed only as low-certainty hops)"},
+		{engine.StopOutside, "calls to functions not defined in the tree"},
+		{engine.StopOutsideMacro, "calls to names not defined in the tree that look like macros"},
+		{engine.StopPasted, "calls of macros that build names with ##"},
+	}
+	for _, g := range groups {
+		var items []string
+		for _, st := range r.Stops {
+			if st.Kind != g.kind {
+				continue
+			}
+			it := st.Name
+			if st.Passed != "" {
+				it = st.Passed + " -> " + st.Name
+			}
+			if st.Count > 1 {
+				it += fmt.Sprintf(" x%d", st.Count)
+			}
+			items = append(items, it+" ("+loc(st.File, st.Line)+")")
+		}
+		if len(items) == 0 {
+			continue
+		}
+		total := r.StopTotals[g.kind]
+		head := g.title
+		if total > len(items) {
+			head += fmt.Sprintf(" (top %d of %d)", len(items), total)
+		}
+		b.line("%s:", head)
+		b.line("  %s", strings.Join(items, ", "))
+	}
 }
 
 // Paths は path --all の答え。1 本ずつ Path と同じ形で並べる。

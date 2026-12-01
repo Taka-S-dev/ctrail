@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sort"
@@ -1117,9 +1118,26 @@ type PathResult struct {
 	// Boundaries は、経路が見つからなかったとき、静的に辿れる呼び出しが関数ポインタで
 	// 途切れた所（そこから先は targets で行き先を引く）
 	Boundaries []Boundary `json:"boundaries,omitempty"`
+	// Stops は、経路が見つからないか関数ポインタを通る経路だけのとき、探索が先へ進めなかった
+	// 呼び出し（ツリーの外の関数、外のマクロ、## で名前を作るマクロ、外の関数に渡した関数）。
+	// 種類ごとに数の多い順で pathStopsShown 件まで。StopTotals は種類ごとの、名前の数の合計
+	Stops      []PathStop     `json:"stops,omitempty"`
+	StopTotals map[string]int `json:"stop_totals,omitempty"`
 	// CompiledOut はビルドの設定で切れているとして辿らなかった呼び出しの数
-	CompiledOut int    `json:"compiled_out,omitempty"`
-	Hint        string `json:"hint,omitempty"`
+	CompiledOut int `json:"compiled_out,omitempty"`
+	// 探索の広さ。Visited は展開した関数の数（直接の呼び出しだけの探索と、関数ポインタも辿る
+	// 探索の合計）、DepthDown / DepthUp は FROM から下へ、TO から上へ展開した段の数（深い方の探索）、
+	// StoppedBy は探索を止めた上限（"visits"、"time"。辿り尽くしたか深さで止めたなら空）
+	DepthDown int    `json:"depth_down"`
+	DepthUp   int    `json:"depth_up"`
+	Elapsed   string `json:"elapsed,omitempty"`
+	StoppedBy string `json:"stopped_by,omitempty"`
+	// PointerSearch は関数ポインタも辿る探索をしたこと。DirectDepth は直接の呼び出しだけの
+	// 探索の深さ、DirectTruncated はその探索が上限や枠で切れたこと（直接の経路が無いとは言えない）
+	PointerSearch   bool   `json:"pointer_search,omitempty"`
+	DirectDepth     int    `json:"direct_depth,omitempty"`
+	DirectTruncated bool   `json:"direct_truncated,omitempty"`
+	Hint            string `json:"hint,omitempty"`
 }
 
 // Boundary は関数ポインタを通す呼び出し1つ（静的な経路が途切れる所）。
@@ -1129,7 +1147,33 @@ type Boundary struct {
 	Line   int    `json:"line"`
 	Member string `json:"member"`
 	Text   string `json:"text,omitempty"`
+	// Local は、メンバーではなく関数の中のポインタ（引数、ローカル変数）Member を呼んでいること
+	Local bool `json:"local,omitempty"`
 }
+
+// PathStop は、探索が先へ進めなかった呼び出しの名前 1 つ（Count は見た行の数）。File:Line は最初に見た行。
+type PathStop struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Passed は Kind が callback のとき、Name に引数として渡している関数
+	Passed string `json:"passed,omitempty"`
+	Count  int    `json:"count"`
+	Func   string `json:"func"`
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Text   string `json:"text,omitempty"`
+}
+
+// PathStop.Kind の値。
+const (
+	StopCallback     = "callback"      // ツリーの外の関数に、ツリーの中の関数を渡している
+	StopOutside      = "outside"       // ツリーに定義の無い関数
+	StopOutsideMacro = "outside_macro" // ツリーに定義の無い、大文字の名前（外のマクロだろう）
+	StopPasted       = "pasted"        // 本体で ## を使って名前を組み立てるマクロ
+)
+
+// pathStopsShown は Stops に種類ごとに入れる名前の数。
+const pathStopsShown = 5
 
 type pathEdge struct {
 	peer     string
@@ -1139,6 +1183,9 @@ type pathEdge struct {
 	peerFile string // peer の定義のファイル（分かれば）
 	via      string // 関数ポインタを通す呼び出しなら、その名前（".read"、"fp"）
 	untyped  bool   // メンバーの持ち主の型を確かめずに、名前だけでつないだ
+	// overflow は、呼び出し先の枠（pathCalleeFanout）の外の段。もう片側と出会うかは見るが、
+	// その先へは展開しない
+	overflow bool
 }
 
 const (
@@ -1180,26 +1227,49 @@ func (e *Engine) pathAvoiding(ctx context.Context, from, to string, maxDepth int
 }
 
 func (e *Engine) path(ctx context.Context, from, to string, maxDepth int, dir string, avoid map[string]bool) (PathResult, error) {
+	t0 := time.Now()
+	done := func(r PathResult) PathResult {
+		r.Elapsed = time.Since(t0).Round(100 * time.Millisecond).String()
+		return r
+	}
 	// 2 回の探索はそれぞれ 20 秒まで。合わせても 30 秒で止める（2 回目が新しく 20 秒を
 	// 使うと、1 つの問いに 40 秒かかる）
 	ctx, cancel := context.WithTimeout(ctx, pathTimeBudget*3/2)
 	defer cancel()
-	ps := newPathState()
-	ps.avoid = avoid
-	res, err := e.pathSearch(ctx, ps, from, to, maxDepth, dir, false)
-	if err != nil || res.Found || ctx.Err() != nil {
-		return res, err
-	}
-	// 関数ポインタを通す呼び出しは上（呼び出し元の側）からは辿れないので、下からの
-	// 展開に段を使えるよう深く探す（訪れる数と時間の上限は同じ）
 	if maxDepth <= 0 {
 		maxDepth = pathDefaultDepth
 	}
+	// 始まりの関数の定義が無ければ、下へは 1 段も読めない。「全部探した」とは言わない
+	if r, ok := e.pathNoStart(ctx, from, to, dir); ok {
+		return done(r), nil
+	}
+	ps := newPathState()
+	ps.avoid = avoid
+	res, err := e.pathSearch(ctx, ps, from, to, maxDepth, dir, false)
+	res.DirectDepth = clamp(maxDepth, 1, pathMaxDepth)
+	if err != nil || res.Found || ctx.Err() != nil {
+		if ctx.Err() != nil && res.StoppedBy == "" && !res.Found {
+			res.StoppedBy, res.Truncated = "time", true
+		}
+		return done(res), err
+	}
+	// 直接の呼び出しだけでは見つからなかった。関数ポインタを通す呼び出しは上（呼び出し元の側）
+	// からは辿れないので、下からの展開に段を使えるよう深く探す（訪れる数と時間の上限は同じ）
 	again, err := e.pathSearch(ctx, ps, from, to, max(maxDepth+2, pathDeepDepth), dir, true)
 	if err != nil {
-		return res, err
+		return done(res), err
+	}
+	// 2 回の探索の広さを合わせる
+	merge := func(r *PathResult) {
+		r.Visited = res.Visited + again.Visited
+		r.DepthDown, r.DepthUp = max(res.DepthDown, again.DepthDown), max(res.DepthUp, again.DepthUp)
+		r.StoppedBy = cmp.Or(again.StoppedBy, res.StoppedBy)
+		r.PointerSearch = true
+		r.DirectDepth = res.DirectDepth
+		r.DirectTruncated = res.Truncated
 	}
 	if again.Found {
+		merge(&again)
 		// 2 回目は深さも 2 段深く探すので、ポインタを使わない長い経路が見つかることもある
 		for _, st := range again.Path {
 			if st.Via != "" {
@@ -1209,19 +1279,100 @@ func (e *Engine) path(ctx context.Context, from, to string, maxDepth int, dir st
 		if !again.ViaPointers && again.Hops > maxDepth {
 			again.Hint = "this chain is longer than --depth " + strconv.Itoa(maxDepth) + " (it was found by searching deeper)"
 		}
-		return again, nil
+		if again.ViaPointers {
+			// 関数ポインタを通る経路だけが見つかった。直接の経路が途切れた所も言う
+			again.Boundaries = ps.bounds
+			again.Stops, again.StopTotals = ps.stopList()
+		}
+		return done(again), nil
 	}
+	merge(&res)
 	res.Truncated = res.Truncated || again.Truncated
-	res.Visited += again.Visited
 	// 途切れた所は、2 回目に行き先を引けなかった呼び出し。1 回目に途切れた所でも、2 回目に
 	// 越えたもの（行き先を引けたもの）は言わない
 	res.Boundaries = ps.bounds
-	if len(res.Boundaries) > 0 {
-		res.Hint = "no call chain within the depth, even through the function pointers it could resolve; it could not follow the function-pointer calls below: run `targets FILE:LINE` on them"
-	} else if again.Hint != "" {
-		res.Hint = again.Hint
+	res.Stops, res.StopTotals = ps.stopList()
+	res.Hint = pathMissHint(res, again.Hint)
+	return done(res), nil
+}
+
+// pathNoStart は、始まりの関数 from の定義がツリーに（--dir の中に）無いときの答えを返す。
+// 定義が無ければ、from が呼んでいるものは読めないので、探索はしない。
+func (e *Engine) pathNoStart(ctx context.Context, from, to, dir string) (PathResult, bool) {
+	if from == "" || to == "" {
+		return PathResult{}, false
 	}
-	return res, nil
+	fromName, fromFile := splitQualified(from)
+	toName, _ := splitQualified(to)
+	if _, ok := e.pathDef(ctx, fromName, fromFile, dir); ok {
+		return PathResult{}, false
+	}
+	res := PathResult{From: fromName, To: toName, Path: []Step{}}
+	next := "; to see what reaches " + toName + " instead, run `callers " + toName + " --depth 3`"
+	if dir != "" {
+		if _, ok := e.pathDef(ctx, fromName, fromFile, ""); ok {
+			res.Hint = fromName + " is defined outside --dir " + dir + ", so nothing was searched; drop --dir or widen it" + next
+			return res, true
+		}
+	}
+	res.Hint = fromName + " has no definition in the index (it is outside the indexed source, made by a macro the index does not read, or the index is old), so the calls it makes cannot be read and nothing was searched" + next
+	return res, true
+}
+
+// pathMissHint は経路が見つからなかったときの言い添え。deep は関数ポインタも辿る探索の言い添え。
+// 先へ進めなかった所があれば「全部探した」とは言わず、次に打つ問いを付ける。
+func pathMissHint(res PathResult, deep string) string {
+	to := res.To
+	switch {
+	case res.StoppedBy != "":
+		return "the search stopped at its " + res.StoppedBy + " budget before exhausting the graph, so a path may still exist; scope it with --dir, or raise --depth if the two are far apart"
+	case len(res.Boundaries) > 0:
+		return "no call chain within the depth through the calls it could follow, even through the function pointers it could resolve; it could not see past the function-pointer calls listed above; next: run `targets FILE:LINE` on one of them, or `callers " + to + " --depth 3` to search from the other end"
+	}
+	h := deep
+	if n := res.StopTotals[StopCallback]; n > 0 {
+		h += "; " + strconv.Itoa(n) + " function(s) passed to functions outside the tree were followed as low-certainty hops (the outside function may never call them)"
+	}
+	if n := res.StopTotals[StopOutside] + res.StopTotals[StopOutsideMacro]; n > 0 {
+		h += "; calls to " + strconv.Itoa(n) + " name(s) not defined in the tree were not followed (listed above); next: `callers " + to + " --depth 3` to search from the other end"
+	}
+	return strings.TrimPrefix(h, "; ")
+}
+
+// stopList は先へ進めなかった呼び出しを、種類ごとに数の多い順（同じなら名前の順）に
+// pathStopsShown 件まで並べ、種類ごとの名前の数を返す。
+func (ps *pathState) stopList() ([]PathStop, map[string]int) {
+	if len(ps.stops) == 0 {
+		return nil, nil
+	}
+	byKind := map[string][]PathStop{}
+	for _, st := range ps.stops {
+		byKind[st.Kind] = append(byKind[st.Kind], *st)
+	}
+	totals := map[string]int{}
+	var out []PathStop
+	for _, k := range []string{StopCallback, StopOutside, StopOutsideMacro, StopPasted} {
+		list := byKind[k]
+		totals[k] = len(list)
+		if len(list) == 0 {
+			delete(totals, k)
+			continue
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Count != list[j].Count {
+				return list[i].Count > list[j].Count
+			}
+			if list[i].Name != list[j].Name {
+				return list[i].Name < list[j].Name
+			}
+			return list[i].Passed < list[j].Passed
+		})
+		if len(list) > pathStopsShown {
+			list = list[:pathStopsShown]
+		}
+		out = append(out, list...)
+	}
+	return out, totals
 }
 
 // Path は from から to へ届く呼び出しの経路を1本だけ返す。
@@ -1282,18 +1433,29 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 	}
 	deadline := time.Now().Add(pathTimeBudget)
 	budgetLeft := func() bool { return res.Visited < pathVisitBudget && time.Now().Before(deadline) && ctx.Err() == nil }
+	// outOfBudget は上限で止めたことを res に書く（どの上限か）
+	outOfBudget := func() {
+		res.Truncated = true
+		if res.StoppedBy == "" {
+			res.StoppedBy = "time"
+			if res.Visited >= pathVisitBudget {
+				res.StoppedBy = "visits"
+			}
+		}
+	}
 
 	// 両側とも段ごとに前線を持つ（cur は今の段の残り、next は次の段）。展開し終えた段の数の
 	// 和が maxDepth に届くまで伸ばす。関数ポインタも辿るときは、1 回に展開するのは前線の
 	// pathPointerFront 個までにし（関数ポインタの行き先で前線が大きくなる）、どちらを伸ばすかは
-	// それまでに使った時間の少ない側にする。上の 1 段（呼び出し元を引く）は下の 1 段より
-	// 重いので、数で比べると片側ばかり伸ばして段を使い切る
+	// それまでの重さ（展開した関数の数。上の 1 つは pathUpCost と数える）の少ない側にする。上の
+	// 1 段（呼び出し元を引く）は下の 1 段より重いので、数で比べると片側ばかり伸ばして段を使い切る。
+	// 重さを時間で量ると、同じ問いでも回ごとに伸ばす側が変わり、答えの経路が変わる
 	curDown, curUp := []string{fromKey}, []string{toKey}
 	var nextDown, nextUp []string
 	levelDown, levelUp := 0, 0
 	downDoneAt := -1   // 下を辿り尽くしたときの、上の段の数
 	exhausted := false // 片側を辿り尽くして止めた
-	var spentDown, spentUp time.Duration
+	var spentDown, spentUp int
 	// promote は今の段を展開し終えた側の、次の段を今の段にする
 	promoteDown := func() {
 		if len(curDown) > 0 {
@@ -1320,6 +1482,37 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 		*cur = (*cur)[len(batch):]
 		return batch
 	}
+	// 出会った経路は、展開している前線の分を最後まで見てから 1 本選ぶ（found）。最初に出会った
+	// ものをすぐ返すと、同じ長さで関数ポインタを通らない経路があっても、前線の並びで先に出会った
+	// 方になる
+	// 1 本見つけた後の残りは、関数ポインタの行き先を引かずに見る（引く問い合わせは重く、
+	// 見つかっても関数ポインタの段が増えるだけで、選ばれない）
+	var found []PathResult
+	best := func(dd, du int) PathResult {
+		pick := 0
+		for i := 1; i < len(found); i++ {
+			a, b := found[i], found[pick]
+			if a.Hops != b.Hops {
+				if a.Hops < b.Hops {
+					pick = i
+				}
+				continue
+			}
+			if pointerHops(a) < pointerHops(b) {
+				pick = i
+			}
+		}
+		res.DepthDown, res.DepthUp = dd, du
+		r := found[pick]
+		r.Visited, r.Truncated, r.StoppedBy = res.Visited, res.Truncated, res.StoppedBy
+		r.DepthDown, r.DepthUp = res.DepthDown, res.DepthUp
+		return e.rankPath(ctx, e.notePath(ctx, r))
+	}
+	// meetsUp は、下から見つけた name（file にある定義）が、上から見つけた関数か
+	meetsUp := func(name, file string) bool {
+		_, ok := meet(upBy, name, file)
+		return ok
+	}
 
 	for levelDown+levelUp < maxDepth {
 		// 直接の呼び出しだけなら、片側を辿り尽くした時点で、もう片側を伸ばしても出会わない
@@ -1340,7 +1533,7 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 			break
 		}
 		if !budgetLeft() {
-			res.Truncated = true
+			outOfBudget()
 			break
 		}
 		var goDown bool
@@ -1354,7 +1547,6 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 		default:
 			goDown = len(curDown) <= len(curUp)
 		}
-		started := time.Now()
 		if goDown {
 			batch := take(&curDown)
 			if withPtr {
@@ -1366,12 +1558,13 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 			}
 			for _, key := range batch {
 				if !budgetLeft() {
-					res.Truncated = true
+					outOfBudget()
 					break
 				}
 				res.Visited++
+				spentDown++
 				name, file := splitQualified(unmark(key))
-				eds := e.pathExpandDown(ctx, ps, pm, name, file, dir, toName, &res.Truncated, withPtr)
+				eds := e.pathExpandDown(ctx, ps, pm, name, file, dir, toName, &res.Truncated, withPtr && len(found) == 0, meetsUp)
 				for _, ed := range eds {
 					if e.onlyBuilt(ctx) && e.compiledOut(ctx, ed.file, ed.callLine) {
 						countDropped(ctx, 1)
@@ -1385,7 +1578,11 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 					downBy[ed.peer] = append(downBy[ed.peer], pk)
 					down[pk] = pathEdge{peer: key, file: ed.file, callLine: ed.callLine, text: ed.text, via: ed.via, untyped: ed.untyped}
 					if uk, ok := meet(upBy, ed.peer, ed.peerFile); ok {
-						return e.rankPath(ctx, e.notePath(ctx, joinPath(res, fromKey, toKey, pk, uk, down, up))), nil
+						found = append(found, joinPath(res, fromKey, toKey, pk, uk, down, up))
+						continue
+					}
+					if ed.overflow {
+						continue // 控えには入れた。枠の外なので下へは展開しない
 					}
 					nextDown = append(nextDown, pk)
 					if ed.via != "" {
@@ -1393,8 +1590,10 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 					}
 				}
 			}
+			if len(found) > 0 {
+				return best(levelDown+1, levelUp), nil
+			}
 			promoteDown()
-			spentDown += time.Since(started)
 			continue
 		}
 		// 呼び出し元は 1 つ引くのに数百 ms かかるので、前線の分をまとめて並列に引く
@@ -1406,16 +1605,14 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 		looked := e.callerSitesMany(ctx, fs, dir)
 		for i, key := range batch {
 			res.Visited++
+			spentUp += pathUpCost
 			name := fs[i].Func
 			sites, truncated, err := looked[i].sites, looked[i].truncated, looked[i].err
 			if err != nil {
 				continue // 1関数の失敗で探索全体を止めない
 			}
-			if truncated || len(sites) > pathCallerFanout {
+			if truncated {
 				res.Truncated = true
-			}
-			if len(sites) > pathCallerFanout {
-				sites = sites[:pathCallerFanout]
 			}
 			// 呼び出し元の候補と、そこへの段の印（関数ポインタを通すなら空でない）
 			type upCand struct {
@@ -1423,21 +1620,24 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 				via  string
 			}
 			var cands []upCand
-			for _, s := range sites {
+			for si, s := range sites {
 				// `s->method->ssl3_enc->mac(...)` の ssl3_enc はメンバーで、同じ名前の関数ではない
 				if s.Indirect && !s.Table && onlyAsMember(s.Text, name) {
 					continue
 				}
 				// 関数ポインタのメンバーに入れている所なら、入れている表や関数ではなく、
 				// そのメンバーを通して呼んでいる所（型が合うもの）を呼び出し元にする。
-				// メンバーも控え、下から同じメンバーを通す呼び出しに出会えばつなぐ
-				if withPtr && (s.Table || s.Indirect) {
+				// メンバーも控え、下から同じメンバーを通す呼び出しに出会えばつなぐ。
+				// 1 つごとに問い合わせが要るので、枠（pathCallerFanout）の中だけ
+				if withPtr && len(found) == 0 && (s.Table || s.Indirect) && si < pathCallerFanout {
 					if slots := e.siteStores(ctx, s, name); len(slots) > 0 {
 						for _, sl := range slots {
 							dc, typeUnknown, ok := pm.addStore(sl.Member, sl.Struct, key)
 							if ok && !seenDown[key] {
 								down[key] = pathEdge{peer: dc.key, file: dc.file, callLine: dc.callLine, text: dc.text, via: "." + sl.Member, untyped: typeUnknown}
-								return e.rankPath(ctx, e.notePath(ctx, joinPath(res, fromKey, toKey, key, key, down, up))), nil
+								found = append(found, joinPath(res, fromKey, toKey, key, key, down, up))
+								delete(down, key)
+								continue
 							}
 							table := ""
 							if s.Table {
@@ -1464,6 +1664,10 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 				}
 				cands = append(cands, upCand{site: s, via: via})
 			}
+			// 前線に入れる（さらに上へ展開する）のは pathCallerFanout 件まで。それより後ろの
+			// 呼び出し元も控えには入れ、下から見つけた関数と出会えばつなぐ（呼び出し元の多い
+			// XLogInsert で、枠の外の AssignTransactionId を捨てると、3 段の経路を見落とす）
+			added := 0
 			for _, c := range cands {
 				s := c.site
 				// 呼び出し元の関数は、呼び出しのあるファイルで定義されている
@@ -1475,20 +1679,30 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 				upBy[s.Func] = append(upBy[s.Func], ck)
 				up[ck] = pathEdge{peer: key, file: e.Rel(s.File), callLine: s.CallLine, text: strings.TrimSpace(s.Text), via: c.via}
 				if dk, ok := meet(downBy, s.Func, e.Rel(s.File)); ok {
-					return e.rankPath(ctx, e.notePath(ctx, joinPath(res, fromKey, toKey, dk, ck, down, up))), nil
+					found = append(found, joinPath(res, fromKey, toKey, dk, ck, down, up))
+					continue
 				}
+				if added >= pathCallerFanout {
+					// 控えには入れたので、後で下から出会えばつなぐ。上へは展開しない
+					res.Truncated = true
+					continue
+				}
+				added++
 				nextUp = append(nextUp, ck)
 			}
 		}
+		if len(found) > 0 {
+			return best(levelDown, levelUp+1), nil
+		}
 		promoteUp()
-		spentUp += time.Since(started)
 	}
 	res.Hops = maxDepth
+	res.DepthDown, res.DepthUp = levelDown, levelUp
 	switch {
 	case selfLoop && budgetLeft() && !res.Truncated:
 		res.Hint = fromName + " does not reach itself through the calls it can read within the depth (no recursion seen); calls made by macros it cannot expand are not seen"
 	case !budgetLeft():
-		res.Truncated = true
+		outOfBudget()
 		res.Hint = "the search hit its budget before exhausting the graph, so a path may still exist; scope it with --dir, or raise --depth if the two are far apart"
 	case exhausted && len(curDown) == 0:
 		res.Hint = "every function " + fromName + " reaches through the calls it can read was searched, and " + toName + " is not among them"
@@ -1497,12 +1711,30 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 		}
 	case exhausted:
 		res.Hint = "every function that calls " + toName + " was searched, and " + fromName + " is not among them"
+		if res.Truncated {
+			res.Hint += " (functions with many callers were followed only through their first " + strconv.Itoa(pathCallerFanout) + ")"
+		}
 	case res.Truncated:
 		res.Hint = "the search hit its budget before exhausting the graph, so a path may still exist; scope it with --dir, or raise --depth if the two are far apart"
 	default:
 		res.Hint = "no direct call chain within the depth; calls through function pointers or macros are invisible to a text-based engine"
 	}
 	return res, nil
+}
+
+// pathUpCost は上へ 1 つ展開する（呼び出し元を引く）重さを、下へ 1 つ展開する重さで数えたもの。
+// postgres で測ると、下は 1 つ 15 ms ほど、上は並列に引いても 1 つ 60 ms ほど。
+const pathUpCost = 4
+
+// pointerHops は経路のうち、関数ポインタ（と外の関数に渡した関数）を通る段の数。
+func pointerHops(r PathResult) int {
+	n := 0
+	for _, s := range r.Path {
+		if s.Via != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // selfLoopMark は path F F で、始まりの F のキーに付ける印。

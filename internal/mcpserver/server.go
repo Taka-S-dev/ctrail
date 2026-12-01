@@ -622,7 +622,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outGraph(e, in.JSONOpt, in.GraphOpt, r, func() string { return render.Callees(r) }, func(f string) string { return render.CalleesGraph(r, f) })
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "path", Description: "One call path from one function down to another, and only that path. from = to asks for recursion: a loop of one or more calls back to the function. Prefer it over callers with a large depth when the question is how A reaches B. found=false means no direct chain was seen, not that it is unreachable. all=true returns up to max paths that each differ in at least one function."},
+	mcp.AddTool(s, &mcp.Tool{Name: "path", Description: "One call path from one function down to another, and only that path. from = to asks for recursion: a loop of one or more calls back to the function. Prefer it over callers with a large depth when the question is how A reaches B. found=false means no direct chain was seen, not that it is unreachable: the answer says how far it searched (visited, depth_down, depth_up, elapsed, stopped_by) and, with no path or only a pointer path, where it could not go on (boundaries: pointer calls with no known target; stops: calls to functions or macros not defined in the tree, ##-built names, functions passed to outside functions). all=true returns up to max paths that each differ in at least one function."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in pathIn) (*mcp.CallToolResult, any, error) {
 			ctx, err := e.WithProfile(ctx, in.ProfileOpt.spec())
 			if err != nil {

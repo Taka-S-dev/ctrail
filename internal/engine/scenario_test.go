@@ -34,6 +34,8 @@ import (
 //	// want def-at NAME F:L = kind@f:l  その行で見えている定義（引数・ローカルが勝つ）
 //	// want path-conf FROM TO = medium 経路の確かさ（一番弱い段）
 //	// want path-bounds FROM TO = m     経路が無いとき、直接の呼び出しが途切れた関数ポインタのメンバー
+//	// want path-stops FROM TO = outside:f:2 callback:g:cb  経路が無いとき、先へ進めなかった呼び出し
+//	//                                  （種類:名前[:渡した関数][:2 件以上なら数]）
 //	// want refs-type NAME TYPE = f g  そのstruct のメンバーとして NAME に書き込む関数の集合
 //	// want refs-type-any NAME TYPE = f g  そのstruct のメンバーとして NAME を使う（読み書き問わず）関数の集合
 //	// want unused DIR|FILE = f g      使われていない static 関数の集合
@@ -705,6 +707,23 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			ms = append(ms, b.Member)
 		}
 		return setString(ms), nil
+	case "path-stops":
+		r, err := e.Path(ctx, arg(0), arg(1), 0, "")
+		if err != nil {
+			return "", err
+		}
+		var ss []string
+		for _, st := range r.Stops {
+			s := st.Kind + ":" + st.Name
+			if st.Passed != "" {
+				s += ":" + st.Passed
+			}
+			if st.Count > 1 {
+				s += ":" + strconv.Itoa(st.Count)
+			}
+			ss = append(ss, s)
+		}
+		return setString(ss), nil
 	case "path-conf":
 		r, err := e.Path(ctx, arg(0), arg(1), 0, "")
 		if err != nil {

@@ -39,7 +39,12 @@ func (e *Engine) rankPath(ctx context.Context, r PathResult) PathResult {
 				conf, why = "medium", next.Func+": "+w
 			}
 		}
-		if s.untyped {
+		if strings.HasPrefix(s.Via, viaCallback) {
+			// ツリーの外の関数に渡しているだけ。外の関数がそれを呼ぶかは読めない
+			out := strings.TrimPrefix(s.Via, viaCallback)
+			v := next.Func + " is passed to " + out + ", which is not defined in the tree; it is assumed to call it back"
+			conf, why = "low", joinWhy(v, why)
+		} else if s.untyped {
 			v := "the type holding " + s.Via + " is not known on one side; it was joined by the member name alone"
 			conf, why = "low", joinWhy(v, why)
 		} else if s.Via != "" {
