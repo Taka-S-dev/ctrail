@@ -206,7 +206,10 @@ type JSONOpt struct {
 	MaxChars int  `json:"max_chars,omitempty" jsonschema:"cut the text answer to this many characters, keeping the hint lines (default 24000; 0 or at least 300, smaller values are rejected)"`
 }
 
-type statusIn struct{ JSONOpt }
+type statusIn struct {
+	Coverage bool `json:"coverage,omitempty" jsonschema:"also count the source-like files (.c .h .y .l .pc .pgc .inc .def ...) that the gtags and ctags indexes leave out, per extension and top directory: code in them is seen only by search"`
+	JSONOpt
+}
 
 type indexIn struct {
 	Update bool   `json:"update,omitempty" jsonschema:"update the gtags index incrementally instead of rebuilding it"`
@@ -503,6 +506,10 @@ func register(s *mcp.Server, e *engine.Engine) {
 	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "status", Description: "Root, whether the gtags/ctags indexes exist and are fresh, which tools are installed, and what to do next. Call it first: a stale index misses code added after it was built."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
 			r := e.Status()
+			if in.Coverage {
+				cov := e.IndexCoverage(ctx)
+				r.Coverage = &cov
+			}
 			return out(in.JSONOpt, r, func() string { return render.Status(r) })
 		})
 

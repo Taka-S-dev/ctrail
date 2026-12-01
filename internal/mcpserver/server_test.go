@@ -181,6 +181,7 @@ func TestTools(t *testing.T) {
 		want []string
 	}{
 		{"status", nil, []string{"gtags"}},
+		{"status", map[string]any{"coverage": true}, []string{"coverage:"}},
 		{"def", map[string]any{"words": []string{"helper", "STACK_OF", "items"}}, []string{"a.c:3", "ops.h:4", "a.c:17"}},
 		{"sym", map[string]any{"pattern": "^a_"}, []string{"a_read", "a_ops"}},
 		{"search", map[string]any{"pattern": "o->read"}, []string{"a.c:29"}},

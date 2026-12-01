@@ -139,7 +139,7 @@ var usesIndex = map[string]bool{
 
 func init() {
 	commands = []command{
-		{"status", "", "index state (fresh or stale), tools found, and what to do next", cmdStatus},
+		{"status", "[--coverage]", "index state (fresh or stale), tools found, and what to do next", cmdStatus},
 		{"index", "[--update] [--gtags|--ctags]", "build or update the gtags and ctags indexes", cmdIndex},
 		{"context", "NAME|FILE:LINE", "one function in one answer: signature, comment, body (long ones trimmed), calls, pointer targets, callers, types", cmdContext},
 		{"def", "NAME... [--file F] [--dir D] [--at FILE:LINE] [--info]", "where NAME is defined (gtags -> ctags -> rg), with its signature and comment on --info", cmdDef},

@@ -13,7 +13,8 @@ import (
 	"github.com/Taka-S-dev/ctrail/internal/render"
 )
 
-func cmdStatus(_ context.Context, c *call) error {
+func cmdStatus(ctx context.Context, c *call) error {
+	coverage := c.fs.Bool("coverage", false, "also count the source-like files (.c .h .y .l .pc .pgc .inc .def ...) that the gtags and ctags indexes leave out, per extension and top directory")
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -22,6 +23,10 @@ func cmdStatus(_ context.Context, c *call) error {
 		return err
 	}
 	s := e.Status()
+	if *coverage {
+		cov := e.IndexCoverage(ctx)
+		s.Coverage = &cov
+	}
 	return c.emit(s, func() string { return render.Status(s) })
 }
 

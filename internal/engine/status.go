@@ -22,8 +22,10 @@ type Status struct {
 	Exclude []string    `json:"exclude,omitempty"`
 	// Changed は索引の後に変わったソース（どちらかの索引が古いときだけ数える）
 	Changed *ChangedSources `json:"changed,omitempty"`
-	Hints   []string        `json:"hints,omitempty"`
-	Elapsed time.Duration   `json:"-"`
+	// Coverage は status --coverage のときの、索引に入らないファイルの数え上げ
+	Coverage *Coverage     `json:"coverage,omitempty"`
+	Hints    []string      `json:"hints,omitempty"`
+	Elapsed  time.Duration `json:"-"`
 }
 
 // Freshness は "fresh" / "stale" / "unknown"（確かめられなかった）。索引が無ければ空。

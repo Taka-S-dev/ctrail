@@ -60,7 +60,7 @@ ctrail impact hand_state
 
 | Command | Answers |
 |---|---|
-| `status` | the root, whether the indexes exist and are fresh, what to do next |
+| `status` | the root, whether the indexes exist and are fresh, the source files changed since indexing, what to do next; `--coverage` counts the source-like files the indexes leave out (`.pgc`, `.pc`, `.l`, `.y`, `.def`, `.inc`, C files gtags skipped) per extension and directory, with how to include them |
 | `index [--update]` | builds or updates the gtags and ctags indexes, both at once, with progress on stderr; a rebuild is made aside and swapped in, so the old index answers until then and survives a stopped build |
 | `context NAME\|FILE:LINE` | one function in one answer: signature, comment, body (long ones trimmed), calls, where its pointer calls go, callers, types; a part that was cut or could not be read is marked partial or failed, not shown as empty (JSON `sections`) |
 | `def NAME...` | where each name is defined (gtags → ctags → rg), functions first; `--at FILE:LINE` for what the name means there, `--info` for signature and comment |

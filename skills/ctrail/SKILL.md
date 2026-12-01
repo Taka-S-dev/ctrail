@@ -268,6 +268,10 @@ left out of the links.
 - **Excluded paths.** `status` lists the patterns in `.ctrail/config.json`. When an answer
   is empty and an exclusion covers the place you expected, say so; do not work around it with
   your own grep — the user excluded it on purpose.
+- **Files outside the indexes.** Code in Pro*C / ECPG (`.pc`, `.pgc`), lex/yacc (`.l`, `.y`),
+  X-macro tables (`.def`) and fragments (`.inc`) is often not indexed, so `callers`, `refs`
+  and `def` do not see it. `status --coverage` counts such files per extension and directory;
+  when the caller may sit in one of them, use `search` there before saying "no callers".
 - **Counting with `--group`.** Only `value` counts writes by itself; `func` and `file` count
   every use, reads included. Add `--assign` to count writes per function or file.
 - **`--type`** keeps a member's uses whose receiver resolves to that struct (typedefs and
