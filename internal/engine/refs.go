@@ -266,6 +266,9 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 	if scopeNote != "" {
 		res.Hint = joinWhy(scopeNote, res.Hint)
 	}
+	if len(res.Refs) == 0 && res.Hint == "" {
+		res.Hint = e.unknownSymbol(ctx, o.Word)
+	}
 	return res, nil
 }
 

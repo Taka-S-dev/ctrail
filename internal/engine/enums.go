@@ -119,6 +119,9 @@ func (e *Engine) Enum(ctx context.Context, name string) (EnumResult, error) {
 	}
 	if len(res.Enums) == 0 {
 		res.Hint = "no enum found for " + name + " (looked for an enum tag, a typedef of an enum and an enumerator)"
+		if types := e.typeNames(); types != nil && !e.knownName(ctx, name) {
+			res.Hint = e.unknownNameHint(name, "enum or enumerator", nil)
+		}
 		if !search.CtagsIndexed(e.Root) {
 			res.Hint += "; there is no ctags index, which holds enums and their members: run index"
 		}

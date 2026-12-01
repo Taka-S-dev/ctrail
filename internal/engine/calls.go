@@ -116,9 +116,11 @@ type CallersResult struct {
 	TableUsers int `json:"table_users,omitempty"`
 	// Held は --held で各行に持っているロックを付けたこと。Locked は、聞かれた名前が
 	// _locked で終わる（呼ぶ側がロックを持っている決まり）こと
-	Held   bool   `json:"held,omitempty"`
-	Locked bool   `json:"locked,omitempty"`
-	Hint   string `json:"hint,omitempty"`
+	Held   bool `json:"held,omitempty"`
+	Locked bool `json:"locked,omitempty"`
+	// Unknown は、聞かれた名前が索引のどこにも定義されていないこと（「呼び出し元が無い」とは別）
+	Unknown bool   `json:"unknown,omitempty"`
+	Hint    string `json:"hint,omitempty"`
 }
 
 // callersExpandMax と callersTimeBudget は、深さ 2 以上で上へ辿る関数の数と時間の上限。
@@ -560,6 +562,10 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 			scopeNote += "; " + strconv.Itoa(scopeCut) + " call(s) written with another scope were left out"
 		}
 		res.Hint = joinWhy(scopeNote, res.Hint)
+	}
+	if len(res.Callers) == 0 && res.Hint == "" {
+		res.Hint = e.unknownSymbol(ctx, name)
+		res.Unknown = res.Hint != ""
 	}
 	return res, nil
 }
@@ -1291,7 +1297,26 @@ const (
 func (e *Engine) Path(ctx context.Context, from, to string, maxDepth int, dir string) (PathResult, error) {
 	// 取り込みの閉包の印は、この問い合わせの中では 1 回だけ確かめる（visibility.go）
 	ctx = withVisScope(ctx)
-	return e.pathAvoiding(ctx, from, to, maxDepth, dir, nil)
+	res, err := e.pathAvoiding(ctx, from, to, maxDepth, dir, nil)
+	if err == nil && !res.Found {
+		if u := e.unknownEnds(ctx, from, to); u != "" {
+			res.Hint = joinWhy(u, res.Hint)
+		}
+	}
+	return res, err
+}
+
+// unknownEnds は経路の両端のうち、索引に定義の無い名前を述べる（無ければ ""）。
+// 綴りの誤りを「経路が無い」と読ませないため。
+func (e *Engine) unknownEnds(ctx context.Context, names ...string) string {
+	var hs []string
+	for _, n := range names {
+		name, _ := splitQualified(n)
+		if h := e.unknownSymbol(ctx, name); h != "" {
+			hs = append(hs, h)
+		}
+	}
+	return strings.Join(hs, "; ")
 }
 
 // pathAvoiding は Path と同じ探索を、avoid の関数を通らずに行う（PathAll が 2 本目以降を探す）。

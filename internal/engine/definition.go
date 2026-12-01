@@ -321,12 +321,14 @@ func (e *Engine) definitionEmptyHint(word string) string {
 	}
 	if search.GtagsIndexed(e.Root) && !e.gtagsStale() &&
 		(search.GtagsDefsPreloaded(e.Root) || search.GtagsQueriesDirect()) {
-		return "not in the gtags index, so the whole-tree text scan was skipped; update the index (`ctrail index --update`) if it was added recently"
+		// 索引が新しいので、無いと確定してよい（全域のテキスト走査も省いた）。
+		// 「索引を更新して」とは言わず、近い名前を示す
+		return e.unknownNameHint(word, "symbol", nil)
 	}
 	if !search.CtagsIndexed(e.Root) && !search.GtagsIndexed(e.Root) {
 		return "this tree has no ctags/gtags index, so only the text heuristics ran; `ctrail index` can surface more"
 	}
-	return ""
+	return e.unknownNameHint(word, "symbol", nil)
 }
 
 // DefinitionAt は file の line 行で見えている word の定義を返す。その関数の引数か

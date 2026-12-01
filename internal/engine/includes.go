@@ -344,6 +344,9 @@ func (e *Engine) Macros(ctx context.Context, names []string) ([]MacroValue, erro
 			switch {
 			case mv.Def == nil:
 				mv.Hint = "no #define found"
+				if !e.knownName(ctx, n) {
+					mv.Hint = e.unknownNameHint(n, "macro", e.macroNames())
+				}
 			default:
 				mv.Hint = "not a constant integer (a function-like macro, a string, or it uses something that is not a macro)"
 				if missing := e.undefinedIn(ctx, *mv.Def); len(missing) > 0 {

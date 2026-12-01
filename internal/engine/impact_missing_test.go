@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestCloseNames(t *testing.T) {
+func TestImpactCloseNames(t *testing.T) {
 	got := closeNames("__lock_task_sighand", []string{"lock_task_sighand", "unlock_task_sighand", "task_lock", "sighand_cachep"})
 	if len(got) != 2 || got[0] != "lock_task_sighand" || got[1] != "unlock_task_sighand" {
 		t.Errorf("want lock_task_sighand then unlock_task_sighand, got %v", got)

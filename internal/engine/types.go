@@ -106,6 +106,9 @@ func (e *Engine) MembersWith(ctx context.Context, o MembersOptions) (MembersResu
 	body, ambiguous, haveBody := search.StructBodyOf(e.Root, owner, "")
 	if !ok && !haveBody {
 		res.Hint = "no members found for '" + typ + "'; it may not be a struct or union, or the ctags index (`ctrail index`) may be missing"
+		if types := e.typeNames(); types != nil && !e.knownName(ctx, typ) {
+			res.Hint = e.unknownNameHint(typ, "struct, union or typedef", types)
+		}
 		return res, nil
 	}
 	res.Def = e.structDef(ctx, owner)
@@ -414,9 +417,6 @@ func (e *Engine) TypeOf(ctx context.Context, file string, line int, expr string)
 	}
 	if !ok {
 		res.Hint = "could not follow the type of '" + expr + "' to a struct (a cast, a void pointer or a macro type is in the way, or the ctags index is missing)"
-		return res, nil
-	}
-	res.Struct = owner
 		// 型までは読めて、それが struct でないなら、そう言う（関数ポインタのメンバーなど）
 		if b, err := os.ReadFile(abs); err == nil {
 			if typ, ok := search.ChainTypeInText(e.Root, string(b), line, chain); ok {
@@ -430,6 +430,9 @@ func (e *Engine) TypeOf(ctx context.Context, file string, line int, expr string)
 				}
 			}
 		}
+		return res, nil
+	}
+	res.Struct = owner
 	res.Def = e.structDef(ctx, owner)
 	return res, nil
 }

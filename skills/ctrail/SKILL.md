@@ -264,6 +264,8 @@ left out of the links.
   callers list there is "none found" only when that section is `ok`.
 - **Hints.** An empty answer usually comes with a `hint:` line saying why (no index, a
   macro without a line number, a glob that matched nothing). Read it before concluding.
+  "no symbol named 'X' in the index" means the name is not defined anywhere in the tree (a
+  typo or an old name), not that X has no callers; it lists up to 5 close names to retry with.
 - **Static functions in headers.** One is the sure target only when the caller's file is
   seen to include that header; otherwise it is a candidate, and `path` rates the hop medium
   with the reason.

@@ -482,6 +482,11 @@ func Callers(r engine.CallersResult) string {
 			b.line("%d call(s) through the same member name could not be typed and were left out; `targets` or `search` can check them", r.Unsure)
 		}
 	}
+	if len(r.Callers) == 0 && r.Unknown {
+		b.line("%s: no symbol of that name", r.Word)
+		b.hint(r.Hint)
+		return b.String()
+	}
 	if len(r.Callers) == 0 {
 		b.line("%s: no callers found (%s)", r.Word, r.Engine)
 		b.line("  calls through function pointers or macros are not visible; try `refs %s`", r.Word)
