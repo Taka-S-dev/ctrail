@@ -12,7 +12,9 @@ import (
 // 範囲の中でよく呼ばれる関数（呼び出し元の関数の数）と、多くを呼ぶ関数（呼び出し先の
 // 関数の数）。どこから読み始めるか、変えると広く響くのはどれか、の目安。数えるのは
 // 範囲の中の呼び出しのグラフ（callgraph.go）の辺なので、範囲の外からの呼び出しは
-// 入らない。spin_lock や memcpy のような汎用品は数えない。
+// 入らない。範囲の中で #define したラッパーマクロ越しの呼び出しは、マクロの本体が呼ぶ関数への
+// 呼び出しとして数える（__ext4_new_inode はマクロ ext4_new_inode からしか呼ばれない）。
+// spin_lock や memcpy のような汎用品は数えない。
 
 // HubFunc は順位の1行。
 type HubFunc struct {
@@ -95,7 +97,7 @@ func (e *Engine) Hubs(ctx context.Context, scope string, top int) (HubsResult, e
 	res.ByCallers = pick(func(h HubFunc) int { return h.Callers })
 	res.ByCallees = pick(func(h HubFunc) int { return h.Callees })
 	res.Elapsed = time.Since(t0).Round(time.Millisecond).String()
-	res.Hint = "counts are distinct functions defined under " + res.Scope + " (direct calls only: no function pointers, no macros, nothing from outside the scope); `callers NAME` lists them"
+	res.Hint = "counts are distinct functions defined under " + res.Scope + " (direct calls, and calls through function-like macros defined in the scope that call the function; no function pointers, nothing from outside the scope); `callers NAME` lists them"
 	if res.Truncated {
 		res.Hint = "stopped early (" + strconv.Itoa(graphMaxFiles) + " files, " + strconv.Itoa(graphMaxFuncs) + " functions or 30s), so the counts are lower bounds; pass a smaller directory. " + res.Hint
 	}

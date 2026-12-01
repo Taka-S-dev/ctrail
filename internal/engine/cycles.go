@@ -271,6 +271,9 @@ func (e *Engine) Cycles(ctx context.Context, scope string) (CyclesResult, error)
 	out := make([][]gEdge, len(g.funcs))
 	for i, cs := range g.calls {
 		for _, c := range cs {
+			if c.via != "" {
+				continue // ラッパーマクロ越しの辺は数えない（hubs だけが使う）
+			}
 			out[i] = append(out[i], gEdge{to: c.to, file: g.funcs[i].File, line: c.callLine, text: c.text})
 			res.Edges++
 		}

@@ -26,3 +26,4 @@ int api(void)
 // want callee-conf from_part = helper:high shared_one:high
 // want callers shared_one = from_part from_part2
 // want unused . =
+// want cycles . = ping+pong

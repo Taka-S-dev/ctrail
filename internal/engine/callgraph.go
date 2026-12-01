@@ -33,6 +33,9 @@ type cgFunc struct {
 	Line   int    // 名前のある行
 	Static bool
 	header bool
+	// unit は翻訳単位の代表のファイル。ソースをソースに取り込む形（unit.go）では、取り込む側と
+	// 同じになり、互いの static に届く
+	unit string
 }
 
 // cgCall は呼び出し1つ（to は funcs の添字）。
@@ -40,6 +43,9 @@ type cgCall struct {
 	to       int
 	callLine int
 	text     string
+	// via は、範囲の中で #define したラッパーマクロ（`#define ext4_new_inode(...)
+	// __ext4_new_inode(...)`）を呼んでいる行で、マクロの本体が to を呼ぶこと。そのマクロの名前
+	via string
 }
 
 type callGraph struct {
@@ -117,6 +123,7 @@ func (e *Engine) buildCallGraph(ctx context.Context, scope string) (callGraph, e
 		ok     bool
 		lines  []string
 		bodies []body
+		macros []macroDef // 関数形の #define
 	}
 	got := make([]fileCalls, len(files))
 	parallel(len(files), func(i int) bool {
@@ -140,16 +147,59 @@ func (e *Engine) buildCallGraph(ctx context.Context, scope string) (callGraph, e
 				start: fc.Start, end: fc.End, calls: fc.Calls,
 			})
 		}
+		for ln, l := range lines {
+			if !strings.Contains(l, "define") || !strings.HasPrefix(strings.TrimLeft(l, " 	"), "#") {
+				continue
+			}
+			// 引数の並びが次の行へ続く見出し（`#define f(a, b, \`）も関数形
+			if reFuncLikeDefine.MatchString(l) {
+				if d, ok := macroAt(files[i], ln+1); ok {
+					f.macros = append(f.macros, d)
+				}
+			}
+		}
 		got[i] = f
 		return true
 	}, func() { g.truncated = true })
 
+	// ソースを取り込むソース（regexec.c が rege_dfa.c を取り込む）を、範囲の中で 1 つの単位にまとめる
+	unitOf := map[string]string{}
+	var find func(string) string
+	find = func(f string) string {
+		if p, ok := unitOf[f]; ok && p != f {
+			r := find(p)
+			unitOf[f] = r
+			return r
+		}
+		return f
+	}
+	for i, f := range got {
+		if !f.ok {
+			continue
+		}
+		rel := e.Rel(files[i])
+		for _, inc := range e.sourceIncludes(files[i]) {
+			a, b := find(rel), find(inc)
+			if a != b {
+				unitOf[b] = a
+			}
+		}
+	}
 	type pending struct {
 		lines []string
 		body
 	}
 	var bodies []pending
 	byName := map[string][]int{}
+	// macros は範囲の中の関数形のマクロの名前 → 本体で呼んでいる名前
+	macros := map[string][]string{}
+	for _, f := range got {
+		for _, d := range f.macros {
+			if _, dup := macros[d.Name]; !dup {
+				macros[d.Name] = d.calls()
+			}
+		}
+	}
 	for _, f := range got {
 		if !f.ok {
 			continue
@@ -160,6 +210,7 @@ func (e *Engine) buildCallGraph(ctx context.Context, scope string) (callGraph, e
 				g.truncated = true
 				break
 			}
+			b.fn.unit = find(b.fn.File)
 			byName[b.fn.Name] = append(byName[b.fn.Name], len(g.funcs))
 			g.funcs = append(g.funcs, b.fn)
 			bodies = append(bodies, pending{lines: f.lines, body: b})
@@ -191,6 +242,16 @@ func (e *Engine) buildCallGraph(ctx context.Context, scope string) (callGraph, e
 				continue
 			}
 			to := graphResolve(g.funcs, byName[h.Name], from)
+			if to < 0 && len(byName[h.Name]) == 0 {
+				// 関数ではなく、範囲の中のラッパーマクロを呼んでいる行。本体が呼ぶ関数へ辺を引く
+				for _, t := range macroTargets(macros, byName, h.Name) {
+					if to := graphResolve(g.funcs, byName[t], from); to >= 0 && !seen[to] && !matcher(h.Name).in(sc) {
+						seen[to] = true
+						out = append(out, cgCall{to: to, callLine: h.CallLine, text: strings.TrimSpace(h.Text), via: h.Name})
+					}
+				}
+				continue
+			}
 			if to < 0 || seen[to] {
 				continue
 			}
@@ -205,6 +266,34 @@ func (e *Engine) buildCallGraph(ctx context.Context, scope string) (callGraph, e
 		return true
 	}, nil)
 	return g, nil
+}
+
+// macroTargets はマクロ name の本体が呼ぶ関数の名前（範囲の中に定義があるもの）。本体が
+// 別のマクロを呼んでいれば、もう 1 段だけ展開する（`ext4_new_inode_start_handle` →
+// `__ext4_new_inode`）。
+func macroTargets(macros map[string][]string, byName map[string][]int, name string) []string {
+	calls, ok := macros[name]
+	if !ok {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{name: true}
+	var walk func(cs []string, depth int)
+	walk = func(cs []string, depth int) {
+		for _, c := range cs {
+			if seen[c] {
+				continue
+			}
+			seen[c] = true
+			if len(byName[c]) > 0 {
+				out = append(out, c)
+			} else if inner, ok := macros[c]; ok && depth == 0 {
+				walk(inner, depth+1)
+			}
+		}
+	}
+	walk(calls, 0)
+	return out
 }
 
 // parallel は 0〜n-1 の work を graphWorkers 本で回す。work が false を返したら残りを
@@ -252,6 +341,9 @@ func graphResolve(funcs []cgFunc, cands []int, from cgFunc) int {
 			return c
 		}
 		if f.Static && !f.header {
+			if f.unit != "" && f.unit == from.unit {
+				return c // 取り込みで同じ翻訳単位
+			}
 			continue
 		}
 		r := rankDef("func", f.File, from.File)
