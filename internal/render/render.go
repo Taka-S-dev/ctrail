@@ -1189,8 +1189,8 @@ func States(r engine.StatesResult) string {
 func Structure(r engine.StructureResult) string {
 	var b buf
 	if !r.Built {
-		if r.EstimateS > 0 {
-			b.line("structure map not built (about %ds to build)", r.EstimateS)
+		if r.IndexMB > 0 {
+			b.line("structure map not built (building reads the whole %d MB gtags index: seconds to minutes)", r.IndexMB)
 		} else {
 			b.line("structure map not available")
 		}

@@ -29,7 +29,7 @@ type StructureResult struct {
 	// 同名の実装が複数あって、どれを指すか決められず外したシンボル
 	SameName     int    `json:"same_name,omitempty"`
 	SameNameRefs int    `json:"same_name_refs,omitempty"`
-	EstimateS    int    `json:"estimate_seconds,omitempty"`
+	IndexMB      int64  `json:"index_mb,omitempty"`
 	Hint         string `json:"hint,omitempty"`
 	// 全体図を一律に畳んだ深さ（0 は自動で、出さない）
 	Depth int `json:"depth,omitempty"`
@@ -176,7 +176,7 @@ func (e *Engine) StructureWith(ctx context.Context, o StructureOptions) (Structu
 	}
 	if errors.Is(err, search.ErrRefMapNotBuilt) {
 		st := search.RefMapStat(e.Root)
-		res.EstimateS = st.EstimateS
+		res.IndexMB = st.IndexMB
 		res.Hint = "the structure map is not built yet; build it with `ctrail structure --build` (it reads the whole index)"
 		return res, nil
 	}

@@ -48,9 +48,9 @@ type CtagsStatus struct {
 }
 
 type RefMapState struct {
-	Built     bool `json:"built"`
-	Stale     bool `json:"stale"`
-	EstimateS int  `json:"estimate_seconds,omitempty"`
+	Built   bool  `json:"built"`
+	Stale   bool  `json:"stale"`
+	IndexMB int64 `json:"index_mb,omitempty"`
 }
 
 // Status は索引の有無・鮮度と、足りないときに何をすればよいかを返す。
@@ -81,7 +81,7 @@ func (e *Engine) Status() Status {
 	_, err := exec.LookPath("rg")
 	s.Rg = err == nil
 	rm := search.RefMapStat(e.Root)
-	s.RefMap = RefMapState{Built: rm.Built, Stale: rm.Stale, EstimateS: rm.EstimateS}
+	s.RefMap = RefMapState{Built: rm.Built, Stale: rm.Stale, IndexMB: rm.IndexMB}
 	s.Exclude = e.excl.Patterns()
 	if s.Gtags.Stale || s.Ctags.Stale {
 		s.Changed = e.changedSources()
@@ -111,7 +111,7 @@ func (e *Engine) Status() Status {
 		s.Hints = append(s.Hints, "The ctags index (tags) is older than some sources, so symbols added since are missing. Run `ctrail index --update`.")
 	}
 	if s.Gtags.Indexed && !s.RefMap.Built {
-		s.Hints = append(s.Hints, fmt.Sprintf("The structure map is not built (about %ds). Run `ctrail structure --build` when you need it.", s.RefMap.EstimateS))
+		s.Hints = append(s.Hints, fmt.Sprintf("The structure map is not built. Run `ctrail structure --build` when you need it; it reads the whole gtags index (%d MB), which can take from seconds to minutes.", s.RefMap.IndexMB))
 	}
 	s.Elapsed = time.Since(t0)
 	return s

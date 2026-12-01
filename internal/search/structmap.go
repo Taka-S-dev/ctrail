@@ -622,11 +622,10 @@ var ErrRefMapNotBuilt = errors.New("reference map not built")
 
 // RefMapStatus は参照マップの状態。status と structure が「作るには --build」と言う材料。
 type RefMapStatus struct {
-	Indexed   bool  `json:"indexed"`          // gtags 索引があるか
-	Built     bool  `json:"built"`            // 使える表があるか
-	Stale     bool  `json:"stale"`            // 表はあるが索引が更新されている
-	IndexMB   int64 `json:"index_mb"`         // 索引の大きさ
-	EstimateS int   `json:"estimate_seconds"` // 生成にかかる見込み
+	Indexed bool  `json:"indexed"`  // gtags 索引があるか
+	Built   bool  `json:"built"`    // 使える表があるか
+	Stale   bool  `json:"stale"`    // 表はあるが索引が更新されている
+	IndexMB int64 `json:"index_mb"` // 索引 (GTAGS + GRTAGS) の大きさ
 }
 
 // RefMapStat は参照マップの状態を返す。
@@ -641,10 +640,11 @@ func RefMapStat(root string) RefMapStatus {
 	if rfi, err := os.Stat(filepath.Join(root, "GRTAGS")); err == nil {
 		total += rfi.Size()
 	}
-	st.IndexMB = total >> 20
-	// 実測2点（openssl 索引 16MB で 1 秒 / linux 1511MB で 67 秒）から
-	// 1MB あたり 45ms として概算する。桁を伝えるための数字で、精密さは要らない
-	st.EstimateS = int(st.IndexMB*45/1000) + 1
+	st.IndexMB = (total + 1<<20 - 1) >> 20 // 切り上げ: 索引があれば 1 以上
+	// 生成にかかる秒数は出さない。かかる時間のほとんどは gtags --dump で、
+	// 索引の大きさとは比例しない（実測: pg 26MB で 17 秒、linux の一部 90MB で
+	// 47 秒、linux 全体 1511MB で 67 秒）。「約 2 秒」と出して 17 秒待たせるより、
+	// 索引の大きさだけを伝える
 	if _, ok := loadRefMapCache(root, fi.ModTime(), fi.Size(), excludeFingerprint(root)); ok {
 		st.Built = true
 		return st
@@ -704,9 +704,9 @@ func refMapTables(ctx context.Context, root string, build bool) (*structTables, 
 		if t, err = buildStructTables(ctx, root); err != nil {
 			return nil, err
 		}
-		refMapNote("保存中...")
+		refMapNote("saving...")
 		saveRefMapCache(root, fi.ModTime(), fi.Size(), fp, t)
-		refMapNote("完了: %d ファイル / %d 参照関係", len(t.implFiles), len(t.edges))
+		refMapNote("done: %d files, %d file-to-file links", len(t.implFiles), len(t.edges))
 	}
 	structCache.root, structCache.mtime, structCache.exclSeq, structCache.tables = root, fi.ModTime(), fp, t
 	return t, nil
@@ -716,7 +716,7 @@ var reStructEntry = regexp.MustCompile(`^\s*(\S+)\t\s*(\d+)\s`)
 
 func buildStructTables(ctx context.Context, root string) (*structTables, error) {
 	// GPATH: ファイル番号 → root 相対パス
-	refMapNote("ファイル一覧を読み込み中 (GPATH)...")
+	refMapNote("reading the file list (GPATH)...")
 	id2path := map[string]string{}
 	err := gtagsDump(ctx, root, "GPATH", func(l string) {
 		p := strings.Split(l, "	")
@@ -746,7 +746,7 @@ func buildStructTables(ctx context.Context, root string) (*structTables, error) 
 	// GTAGS: 定義。実装(.c 系)にある1定義のシンボルだけを使う。
 	// ヘッダの宣言やマクロまで定義に数えると「全員が公開ヘッダを見ている」
 	// という当たり前がエッジを埋める（実測: 上位が全部 include 行きになった）
-	refMapNote("定義を読み込み中 (GTAGS)... ファイル %d 件", len(id2path))
+	refMapNote("reading definitions (GTAGS)... %d files", len(id2path))
 	t := &structTables{edges: map[structPair]*structFileEdge{}}
 	defFile := map[string]string{}
 	// 「見えている定義がすべて static」なシンボル。1つでも外から見える定義が
@@ -813,7 +813,7 @@ func buildStructTables(ctx context.Context, root string) (*structTables, error) 
 	}
 	sort.Strings(t.implFiles)
 
-	refMapNote("参照を読み込み中 (GRTAGS)... 実装 %d ファイル", len(t.implFiles))
+	refMapNote("reading references (GRTAGS)... %d source files with definitions", len(t.implFiles))
 	// GRTAGS: 参照。読みながらファイル対へ畳む（1件ずつは保持しない）
 	err = gtagsDump(ctx, root, "GRTAGS", func(l string) {
 		sym, id, _, ok := structEntry(l)
