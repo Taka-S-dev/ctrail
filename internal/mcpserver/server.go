@@ -504,6 +504,7 @@ type structureIn struct {
 }
 
 func register(s *mcp.Server, e *engine.Engine) {
+	s.AddReceivingMiddleware(annotateTools)
 	mcp.AddTool(s, &mcp.Tool{Meta: alwaysLoad, Name: "status", Description: "Root, whether the gtags/ctags indexes exist and are fresh, which tools are installed, and what to do next. Call it first: a stale index misses code added after it was built."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, any, error) {
 			r := e.Status()

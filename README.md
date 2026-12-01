@@ -176,7 +176,9 @@ or in any client's MCP settings:
 ```
 
 The server finds the root from the folder it starts in (or `--root`). Its tools have the
-command names, except that `impact --diff` is `impact_diff`. Text answers are cut at 24,000
+command names, except that `impact --diff` is `impact_diff`. Every tool is marked read-only,
+non-destructive and idempotent (MCP tool annotations), except `index` and `structure`, which
+write index files (`structure` only with `build`), so a client can let the query tools run without asking. Text answers are cut at 24,000
 characters, keeping the hint lines (`max_chars` changes it: at least 300, and the index
 warning counts toward it; `json: true` returns the full data). A search that could not run
 comes back as a tool error, not as an empty answer.
