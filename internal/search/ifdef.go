@@ -349,6 +349,10 @@ func countReplacementRunes(b []byte) (bad, total int) {
 	return bad, total
 }
 
+// DecodeText は道具の出力など、符号化の分からない文を UTF-8 にする（Windows の日本語の
+// 道具は Shift-JIS で書く。そのまま出すと文字化けする）。
+func DecodeText(b []byte) string { return string(toUTF8(b)) }
+
 // toUTF8 はバイト列のエンコーディングを判定して UTF-8 に変換する。
 // 対応: UTF-8 BOM, UTF-16 LE/BE BOM, Shift-JIS, EUC-JP。
 func toUTF8(b []byte) []byte {

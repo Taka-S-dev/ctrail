@@ -213,6 +213,9 @@ func Status(s engine.Status) string {
 
 func Index(r engine.IndexResult) string {
 	var b buf
+	if f := r.Files; f != nil {
+		b.line("files  %d C/C++ source file(s) and %d header(s) under the root", f.Sources, f.Headers)
+	}
 	for _, s := range r.Steps {
 		status := "ok"
 		if !s.OK {
@@ -223,6 +226,9 @@ func Index(r engine.IndexResult) string {
 		} else {
 			b.line("%-6s %s (%ds)", s.Index, status, s.Seconds)
 		}
+	}
+	if f := r.Files; f != nil && f.Sources+f.Headers == 0 {
+		b.line("warning: no C/C++ files under the root, so the indexes are empty; is this the right folder? (pass --root DIR)")
 	}
 	return b.String()
 }

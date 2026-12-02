@@ -99,10 +99,10 @@ func New(root string) (*Engine, error) {
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("the root folder " + filepath.ToSlash(abs) + " does not exist (check --root or CTRAIL_ROOT)")
 	}
 	if !fi.IsDir() {
-		return nil, errors.New(abs + " is not a directory")
+		return nil, errors.New("the root " + filepath.ToSlash(abs) + " is a file, not a folder (check --root or CTRAIL_ROOT)")
 	}
 	excl, err := search.LoadExcludesFromRoot(abs)
 	if err != nil {
@@ -146,15 +146,22 @@ func (e *Engine) StaleWarning() string {
 // FindRoot は start から上へ辿り、索引（GTAGS / tags）か作業フォルダのある
 // 最初のディレクトリを返す。どれも無ければ .git のある所、それも無ければ start。
 func FindRoot(start string) string {
+	dir, _ := FindRootMarker(start)
+	return dir
+}
+
+// FindRootMarker は FindRoot と同じルートと、それを選んだ印（"GTAGS"、"tags"、".ctrail"、
+// ".git"。どれも無ければ ""）を返す。
+func FindRootMarker(start string) (string, string) {
 	abs, err := filepath.Abs(start)
 	if err != nil {
-		return start
+		return start, ""
 	}
 	gitRoot := ""
 	for dir := abs; ; {
 		for _, marker := range []string{"GTAGS", "tags", search.StateDirName} {
 			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
-				return dir
+				return dir, marker
 			}
 		}
 		if gitRoot == "" {
@@ -169,9 +176,9 @@ func FindRoot(start string) string {
 		dir = parent
 	}
 	if gitRoot != "" {
-		return gitRoot
+		return gitRoot, ".git"
 	}
-	return abs
+	return abs, ""
 }
 
 // Abs は利用者が渡したパスを絶対パスにする。相対パスは root からとみなす

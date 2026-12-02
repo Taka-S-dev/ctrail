@@ -2,11 +2,13 @@ package engine
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Taka-S-dev/ctrail/internal/proc"
 	"github.com/Taka-S-dev/ctrail/internal/search"
@@ -150,6 +152,30 @@ type IndexOptions struct {
 // IndexResult は作った索引ごとの結果。
 type IndexResult struct {
 	Steps []IndexStep `json:"steps"`
+	// Files は索引に入る C/C++ のファイルの数（0 なら違うフォルダを索引にしたかもしれない）
+	Files *IndexFiles `json:"files,omitempty"`
+}
+
+// IndexFiles はルートの下の C/C++ のファイルの数（除外したフォルダは数えない）。
+type IndexFiles struct {
+	Sources int `json:"sources"`
+	Headers int `json:"headers"`
+}
+
+// CountSourceFiles はルートの下の C/C++ のソースとヘッダーを数える（索引の鮮度を見るときと
+// 同じ規則で歩く）。
+func (e *Engine) CountSourceFiles() IndexFiles {
+	var n IndexFiles
+	search.WalkTreeFiles(e.Root, func(path string, _ fs.DirEntry) bool {
+		switch search.KindOf(path) {
+		case search.KindUnit:
+			n.Sources++
+		case search.KindHeader, search.KindFragment:
+			n.Headers++
+		}
+		return true
+	})
+	return n
 }
 
 type IndexStep struct {
@@ -160,6 +186,10 @@ type IndexStep struct {
 }
 
 func firstLines(s string, n int) string {
+	// 道具の stderr は Windows ではコンソールの符号（日本語なら Shift-JIS）のことがある
+	if !utf8.ValidString(s) {
+		s = search.DecodeText([]byte(s))
+	}
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	if len(lines) > n {
 		lines = append(lines[:n], "...")
