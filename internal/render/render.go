@@ -1412,6 +1412,7 @@ func States(r engine.StatesResult) string {
 	if r.Truncated {
 		b.line("hint: capped; scope with --dir")
 	}
+	b.hint(r.Hint)
 	return b.String()
 }
 

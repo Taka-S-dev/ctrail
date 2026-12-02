@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -506,6 +507,7 @@ type StatesResult struct {
 	Scanned   int    `json:"scanned"`
 	Truncated bool   `json:"truncated,omitempty"`
 	Engine    string `json:"engine,omitempty"`
+	Hint      string `json:"hint,omitempty"`
 }
 
 // States は状態変数を遷移表として読む。どの状態から・どの関数で・どの行で
@@ -527,6 +529,38 @@ func (e *Engine) StatesOf(ctx context.Context, varName, typ, dir, glob string) (
 	}
 	if glob == "" {
 		glob = sourceGlob
+	}
+	// 型のメンバーが分かっていて、その名前のメンバーが無ければ、0 件の表（「capped」付き）を
+	// 返さずに、そう言う。メンバーが分からない型は今までどおり探す。ctags のメンバーの表は
+	// 無名の union / struct の中のメンバー（struct page の union の中など）を持たないので、
+	// 本体を読んだメンバーにも無いときだけ断る
+	hint := ""
+	if typ != "" {
+		owner, ms, ok := search.StructMembers(e.Root, typ)
+		if ok && !hasMember(ms, varName) {
+			src, _ := search.StructMembersInOrder(e.Root, owner, "")
+			if len(src) == 0 || hasMember(src, varName) {
+				ok = false // メンバーの表が全部とは言えない。探して答える
+				if len(src) == 0 {
+					hint = "the member list of " + typ + " may be incomplete (its body was not read), so " + varName + " was searched anyway"
+				}
+			} else {
+				ms = src
+			}
+		}
+		if !ok && len(ms) == 0 {
+			hint = "no struct or union named " + typ + " was found in the index or the sources; check the type name (assignments are kept only when the receiver is of that type)"
+		}
+		if ok && !hasMember(ms, varName) {
+			names := make([]string, 0, len(ms))
+			for _, m := range ms {
+				names = append(names, m.Name)
+			}
+			if len(names) > 12 {
+				names = append(names[:12], "...")
+			}
+			return StatesResult{}, fmt.Errorf("%s has no member named %s (its members: %s)", typ, varName, strings.Join(names, ", "))
+		}
 	}
 	refs, truncated, engine, err := search.FindReferencesIn(ctx, search.RefQuery{
 		Word: varName, Root: e.Root, Scope: scope, Limit: stateMachineRefLimit})
@@ -575,5 +609,16 @@ func (e *Engine) StatesOf(ctx context.Context, varName, typ, dir, glob string) (
 		Scanned:   len(files),
 		Truncated: truncated,
 		Engine:    engine,
+		Hint:      hint,
 	}, nil
+}
+
+// hasMember は ms に name という名前のメンバーがあるか。
+func hasMember(ms []search.Member, name string) bool {
+	for _, m := range ms {
+		if m.Name == name {
+			return true
+		}
+	}
+	return false
 }
