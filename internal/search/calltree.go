@@ -375,12 +375,13 @@ func scanCalleesIn(lines, code []string, firstLine, lastLine int) []CalleeHit {
 				Text:     callSiteText(lines, ln),
 			}
 			// 重複は名前と形の組で見る。`read(fd)` と `f_op->read(` は同じ名前でも
-			// 別の呼び先なので、片方を先に見たからといってもう片方を捨てない
+			// 別の呼び先なので、片方を先に見たからといってもう片方を捨てない。メンバーの
+			// 呼び出しは持ち主の式も見る（`dev->bus->probe(` と `drv->probe(` は別の表）
 			key := name
 			if mm := reMemberCall.FindStringSubmatch(l[:m[2]]); mm != nil {
 				hit.Indirect = true
 				hit.Receiver = strings.Join(strings.Fields(mm[1]), "")
-				key = "->" + name
+				key = "->" + hit.Receiver + "." + name
 			}
 			if seen[key] {
 				continue

@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -581,5 +583,38 @@ func TestCalleeKindPrefersFuncOverDefine(t *testing.T) {
 	}
 	if hits[1].Kind != "define" {
 		t.Errorf("ONLY_MACRO kind = %q, want define", hits[1].Kind)
+	}
+}
+
+// 同じ名前のメンバーでも、持ち主の式が違えば別の呼び出し（別の表）として残す。
+// 同じ持ち主の同じメンバーを 2 回呼ぶのは 1 件にまとめる
+func TestCalleeKeepsSameMemberOnOtherReceiver(t *testing.T) {
+	dir := t.TempDir()
+	src := `static int call_driver_probe(struct device *dev, struct device_driver *drv)
+{
+	if (dev->bus->probe)
+		ret = dev->bus->probe(dev);
+	else if (drv->probe)
+		ret = drv->probe(dev);
+	ret = drv->probe(dev);
+	return ret;
+}
+`
+	f := filepath.Join(dir, "dd.c")
+	if err := os.WriteFile(f, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	hits, _, _, err := FindCallees(context.Background(), f, 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, h := range hits {
+		if h.Name == "probe" {
+			got = append(got, h.Receiver+":"+strconv.Itoa(h.CallLine))
+		}
+	}
+	if want := []string{"dev->bus:4", "drv:6"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("probe calls = %v, want %v", got, want)
 	}
 }
