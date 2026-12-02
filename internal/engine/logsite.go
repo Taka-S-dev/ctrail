@@ -155,6 +155,7 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 	seen := map[string]bool{}
 	searched := map[string]bool{}
 	var cands []logCand
+	var dropped []Loc
 	// 長い断片から探し、全部の合う書式が無ければ、短い断片まで広げて探し直す
 	// （"r/w with ordered data mode" の with 以降は %s に入った値で、ソースには無い）
 	for pass := 0; pass < 4; pass++ {
@@ -169,14 +170,14 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 			continue
 		}
 		res.Pieces = append(res.Pieces, pieces...)
-		found, err := e.logCandidates(ctx, dir, text, isFormat, pieces, files, seen)
+		found, err := e.logCandidates(ctx, dir, text, isFormat, pieces, files, seen, &dropped)
 		if err != nil {
 			return res, err
 		}
 		cands = append(cands, found...)
 		full := false
 		for _, c := range cands {
-			full = full || c.match.full
+			full = full || c.match.full || c.match.whole
 		}
 		if full || len(cands) >= logsiteMaxStmts {
 			break
@@ -188,6 +189,18 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 	}
 	res.Files = len(files)
 	res.Stmts = len(cands)
+	if len(cands) == 0 && len(dropped) > 0 {
+		var at []string
+		for i, l := range dropped {
+			if i == 3 {
+				at = append(at, fmt.Sprintf("+%d more", len(dropped)-i))
+				break
+			}
+			at = append(at, fmt.Sprintf("%s:%d", e.Rel(l.File), l.Line))
+		}
+		res.Hint = "string literals contain " + quoteList(res.Pieces) + " (" + strings.Join(at, ", ") + "), but too little of the text matched their format to rank them; read those lines, or paste more of the message"
+		return res, nil
+	}
 	if len(cands) == 0 {
 		res.Hint = "no string literal in the C sources contains " + quoteList(res.Pieces) + "; the text may be built at run time, come from a library outside the tree, or be translated (search a shorter part of it)"
 		return res, nil
@@ -240,15 +253,16 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 	switch {
 	case res.Ties > limit:
 		res.Hint = fmt.Sprintf("%d places print the same text equally well; count them per directory with --group dir (or file, func), narrow with --dir, or paste the lines logged with it (detail, context) and search those", res.Ties)
-	case !res.Hits[0].Full && res.Hits[0].Inside == nil:
+	case !res.Hits[0].Full && res.Hits[0].Inside == nil && !cands[0].match.whole:
 		res.Hint = "no format matched all of its text in order; the best ones are partial (the message may be built in pieces, or come from a different version of the code)"
 	}
 	return res, nil
 }
 
 // logCandidates は断片を rg で探し、当たった行の文字列を含む書式を読んで、ログの文と突き合わせる。
+// 断片を含む文字列のうち、書式とほとんど合わずに落とした所は dropped に足す。
 // files（字句に分けたファイル）と seen（読んだ書式）は、探し直しのあいだで使い回す。
-func (e *Engine) logCandidates(ctx context.Context, dir, text string, isFormat bool, pieces []string, files map[string][]search.CTok, seen map[string]bool) ([]logCand, error) {
+func (e *Engine) logCandidates(ctx context.Context, dir, text string, isFormat bool, pieces []string, files map[string][]search.CTok, seen map[string]bool, dropped *[]Loc) ([]logCand, error) {
 	var alts []string
 	esc := make([]string, len(pieces))
 	for i, p := range pieces {
@@ -297,6 +311,9 @@ func (e *Engine) logCandidates(ctx context.Context, dir, text string, isFormat b
 			c := logCand{file: m.File, st: st}
 			c.match = matchFormat(text, st.parts, isFormat)
 			if c.match.matched < 4 && c.match.matched < st.literal {
+				// 文字列は断片を含むが、書式とはほとんど合わない。「どの文字列にも無い」とは
+				// 言えないので、場所を残しておく
+				*dropped = append(*dropped, Loc{File: m.File, Line: m.Line})
 				continue
 			}
 			cands = append(cands, c)
@@ -827,6 +844,7 @@ func isSpaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c =
 type fmtMatch struct {
 	matched int
 	full    bool
+	whole   bool     // ログの文の文字がすべて書式の文字に合った（貼られたのが書式の一部でも）
 	span    [2]int   // 一致した所の範囲（ログの文の中の位置）
 	holes   [][2]int // 何でも入る値の置き場（%s、%pV）に入った所
 }
@@ -884,6 +902,11 @@ func matchFormat(text string, parts []search.FmtPart, isFormat bool) fmtMatch {
 					break
 				}
 			}
+		}
+		// 貼られたのが文字の部分の途中だけ（"%s: Possible SYN flooding on port %pI4" に
+		// "SYN flooding"）。頭とも末尾とも重ならないので、上の 2 つでは見つからない
+		if len(text) >= 4 && len(text) < len(sg.lit) && strings.Contains(sg.lit, text) {
+			occs[i] = append(occs[i], fmtOcc{s: 0, e: len(text), n: len(text), head: true, tail: true})
 		}
 	}
 	type ref struct{ i, a int }
@@ -954,6 +977,7 @@ func matchFormat(text string, parts []search.FmtPart, isFormat bool) fmtMatch {
 		m.holes = append(m.holes, [2]int{last.e, len(text)})
 	}
 	m.full = full
+	m.whole = top >= len(text)
 	return m
 }
 

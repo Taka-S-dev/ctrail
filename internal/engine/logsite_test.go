@@ -312,3 +312,38 @@ func TestLogsiteFormatKeepsPercentAndKernelPointer(t *testing.T) {
 		t.Errorf("top %+v", h)
 	}
 }
+
+// 書式が値（%s:）で始まり、貼られたのが文字の部分の途中だけでも当てる。合わない文字列が
+// あるときは「どの文字列にも無い」と言わない
+func TestLogsitePieceInsideLiteral(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("rg is not installed")
+	}
+	root := t.TempDir()
+	src := `static void tcp_syn_flood_action(const char *proto, unsigned port)
+{
+	net_info_ratelimited("%s: Possible SYN flooding on port %pI4:%u. %s.\n",
+			     proto, &addr, port, msg);
+}
+`
+	if err := os.WriteFile(filepath.Join(root, "tcp_input.c"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"Possible SYN flooding", "SYN flooding on port", "Possible SYN flooding on port"} {
+		r := logsite(t, e, text)
+		if h := r.Hits[0]; h.File != "tcp_input.c" || h.Line != 3 || r.Hint != "" {
+			t.Errorf("%q: top %+v hint %q", text, h, r.Hint)
+		}
+	}
+	r, err := e.Logsite(context.Background(), LogsiteOptions{Text: "Possible SYN flooding 12345 at port"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Hits) == 0 && (strings.Contains(r.Hint, "no string literal") || !strings.Contains(r.Hint, "tcp_input.c:3")) {
+		t.Errorf("hint %q", r.Hint)
+	}
+}
