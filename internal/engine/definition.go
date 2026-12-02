@@ -242,6 +242,11 @@ func healIndexLine(file string, line int, text string) (to int, healed, moved bo
 	if err != nil {
 		return line, false, false
 	}
+	// ctags は #define などの行を頭だけ（`/^#define ereport_domain(/`）で覚える。索引の行が
+	// その頭で始まっていれば合っている（同じ名前の #define が 2 つあると、名前で探し直せない）
+	if line <= len(lines) && strings.HasPrefix(search.AnchorKey(lines[line-1]), key) {
+		return line, false, false
+	}
 	to = search.HealLineIn(lines, line, key)
 	if to != line {
 		return to, true, false
