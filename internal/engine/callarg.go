@@ -43,28 +43,35 @@ func (e *Engine) argValueResolver(ctx context.Context, prefetch []string) func(s
 		}
 		return ""
 	}
-	memo := map[string]string{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
+	// 先に計算する式は、ループだけが触る一覧に並べ、結果は位置ごとの枠に書く。memo は
+	// 全部終わってから 1 か所で埋める（ゴルーチンから同じ map に書かない）
+	var todo []string
+	queued := map[string]bool{}
 	for _, x := range prefetch {
 		x = strings.TrimSpace(x)
-		if _, ok := memo[x]; ok || x == "" {
+		if x == "" || queued[x] {
 			continue
 		}
-		memo[x] = ""
+		queued[x] = true
+		todo = append(todo, x)
+	}
+	vals := make([]string, len(todo))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i, x := range todo {
 		wg.Add(1)
-		go func(x string) {
+		go func(i int, x string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			v := eval(x, search.ConstResolverProfile(ctx, e.Root, 24, prof))
-			mu.Lock()
-			memo[x] = v
-			mu.Unlock()
-		}(x)
+			vals[i] = eval(x, search.ConstResolverProfile(ctx, e.Root, 24, prof))
+		}(i, x)
 	}
 	wg.Wait()
+	memo := make(map[string]string, len(todo))
+	for i, x := range todo {
+		memo[x] = vals[i]
+	}
 	var resolve func(string) (string, bool)
 	return func(expr string) string {
 		expr = strings.TrimSpace(expr)

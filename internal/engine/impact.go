@@ -597,6 +597,8 @@ func (w *tableWalk) expand(ctx context.Context, level []ImpactFunc) []ImpactFunc
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, 8)
 		asked := map[memberKey]bool{}
+		// ループは w.members を読むので、ゴルーチンは別の map に書き、待ってから移す
+		fresh := map[memberKey]memberLookup{}
 		for i, j := range jobs {
 			if !j.named {
 				mk := memberKey{j.hit.slot, j.hit.table}
@@ -610,7 +612,7 @@ func (w *tableWalk) expand(ctx context.Context, level []ImpactFunc) []ImpactFunc
 						ms, unsure := w.e.memberCallSites(ctx, mk.slot, mk.table)
 						ms = w.e.dropCompiledOut(ctx, ms)
 						mu.Lock()
-						w.members[mk] = memberLookup{sites: ms, unsure: unsure}
+						fresh[mk] = memberLookup{sites: ms, unsure: unsure}
 						mu.Unlock()
 					}(mk)
 				}
@@ -626,6 +628,9 @@ func (w *tableWalk) expand(ctx context.Context, level []ImpactFunc) []ImpactFunc
 			}(i, j.table)
 		}
 		wg.Wait()
+		for mk, m := range fresh {
+			w.members[mk] = m
+		}
 		for i, j := range jobs {
 			if j.named {
 				r := named[i]
