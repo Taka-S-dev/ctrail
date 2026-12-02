@@ -61,6 +61,13 @@ type DefResult struct {
 func (e *Engine) Definition(ctx context.Context, word, file, dir string) (DefResult, error) {
 	res := DefResult{Word: word, Hits: []Def{}}
 	word, onlyFile := splitQualified(word)
+	// `SYSCALL_DEFINE3(madvise)` は識別子ではないが、システムコールの本体を指す
+	if reSyscallMacro.MatchString(word) {
+		word = "sys_" + reSyscallMacro.FindStringSubmatch(word)[2]
+		if strings.HasPrefix(res.Word, "COMPAT_") {
+			word = "compat_" + word
+		}
+	}
 	q, ok := parseScoped(word)
 	if !ok {
 		res.Hint = "not an identifier: " + word
@@ -167,6 +174,14 @@ func (e *Engine) Definition(ctx context.Context, word, file, dir string) (DefRes
 			break
 		}
 	}
+	// システムコールの別名（sys_madvise、__x64_sys_madvise）は SYSCALL_DEFINEn(madvise, ...) の本体
+	syscallVia := ""
+	if len(hits) == 0 && onlyFile == "" && !q.qualified {
+		if sc := inScope(e.syscallDefs(word)); len(sc) > 0 {
+			hits, eng = sc, "ctags"
+			syscallVia = strings.TrimSpace(sc[0].Text)
+		}
+	}
 	res.Engine = eng
 
 	// dir を渡したときは、索引の答えもその範囲に絞る
@@ -208,6 +223,12 @@ func (e *Engine) Definition(ctx context.Context, word, file, dir string) (DefRes
 			res.Hint = fmt.Sprintf("'%s' is a function-like macro (%s:%d); the %d func row(s) are functions written with it (%s(...) {), which the index files under the macro's name",
 				word, e.Rel(e.Abs(d.File)), d.Line, made, word)
 		}
+	}
+	if syscallVia != "" && res.Hint == "" {
+		if i := strings.Index(syscallVia, ","); i > 0 {
+			syscallVia = syscallVia[:i] + ", ...)"
+		}
+		res.Hint = "'" + word + "' is the system call written as " + syscallVia + "; its name is pasted together by the macro"
 	}
 	if len(res.Hits) == 0 && res.Hint == "" {
 		res.Hint = e.definitionEmptyHint(word)
