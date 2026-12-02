@@ -77,6 +77,8 @@ type CallerNode struct {
 	// MoreCalls は同じ関数の中の 2 つ目からの呼び出し（行は関数ごとに 1 つにまとめるが、
 	// 呼び出しの行は落とさない）
 	MoreCalls []MoreCall `json:"more_calls,omitempty"`
+	// tableUse は、表を名前で使っているだけ（関数の入っているメンバーを呼ばない）こと。上へは辿らない
+	tableUse bool
 }
 
 // MoreCall は呼び出し元の関数の中の、もう 1 つの呼び出しの行。
@@ -133,6 +135,11 @@ type CallersResult struct {
 	// TableUsers は、表を入れた表（入れ子の表）を名前で使っているが、関数の入っている
 	// メンバーを呼んでいない関数として外した数（添字で引く、大きさを比べるだけの所）
 	TableUsers int `json:"table_users,omitempty"`
+	// TableOther は、表を名前で使っているが、関数の入っているメンバーとは別のメンバーしか
+	// 通さない関数として外した数（`smgrsw[i].smgr_open(...)` は smgr_readv の mdreadv に
+	// 届かない）。impact の数え方と同じ。TableOtherIn はその表の名前
+	TableOther   int      `json:"table_other,omitempty"`
+	TableOtherIn []string `json:"table_other_in,omitempty"`
 	// Held は --held で各行に持っているロックを付けたこと。Locked は、聞かれた名前が
 	// _locked で終わる（呼ぶ側がロックを持っている決まり）こと
 	Held   bool `json:"held,omitempty"`
@@ -471,6 +478,13 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 			}
 			nodes = kept
 		}
+		// 辿っている表を名前で使う関数は、関数の入っているメンバーを通す所だけを上へ辿る
+		// （impact と同じ決まり。tableuse.go）
+		if m, ok := tableMember[w]; ok && m != "" {
+			if _, nested := nestedMember[w]; !nested {
+				nodes = e.keepTableCalls(nodes, w, m, &res)
+			}
+		}
 		// 本体で w を呼んでいるマクロ（ラッパー）を呼んでいる所。問われた名前でだけ見る
 		// （上の段ごとに探すと、深さ 2 で呼び出し元の数だけ検索が増える）。直接の呼び出し元が
 		// 多い関数（kfree）に足しても雑音になるだけなので、少ないときだけ探す
@@ -590,8 +604,8 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 			// 自分で呼んでいなければ呼び出しの道ではない。上へは辿らない（辿ると、表を返す関数の
 			// 呼び出し元が、比べるだけの所まで呼び出し元のように並ぶ）。登録の関数に渡す所は、
 			// 誰が登録するかを見せるので辿る
-			tableUse := false
-			if m, ok := tableMember[callee]; ok && n.Indirect && !n.Table && n.Func != "" &&
+			tableUse := n.tableUse
+			if m, ok := tableMember[callee]; ok && !tableUse && n.Indirect && !n.Table && n.Func != "" &&
 				n.Through == "" && n.Define == "" && n.Teardown == "" && !n.Grammar &&
 				returnsTable(n.Text, callee) {
 				tableUse = !callsMember(e.Abs(n.File), n.CallLine, m)
@@ -628,7 +642,13 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 				if err != nil {
 					return err
 				}
-				n.Callers = append(sub, n.Callers...)
+				if n.Table {
+					// 表のメンバーを通して呼ぶ所（n.Callers）を先に並べ、名前での使用のうち同じ
+					// 関数の行は重ねない
+					n.Callers = append(n.Callers, dropSameFuncs(sub, n.Callers)...)
+				} else {
+					n.Callers = append(sub, n.Callers...)
+				}
 				if len(n.Callers) == 0 {
 					n.Stop = "no_callers"
 					if n.Table {
@@ -726,6 +746,13 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 	}
 	if reach != "" && res.Hint != reach {
 		res.Hint = reach + "; " + res.Hint
+	}
+	if res.TableOther > 0 {
+		cut := strconv.Itoa(res.TableOther) + " function(s) that use " + strings.Join(res.TableOtherIn, ", ") + " only through other members than the one holding " + name + " were left out (they cannot reach it; `refs " + res.TableOtherIn[0] + "` lists them)"
+		if res.Hint != "" {
+			cut = res.Hint + "; " + cut
+		}
+		res.Hint = cut
 	}
 	if res.TableUsers > 0 {
 		cut := strconv.Itoa(res.TableUsers) + " function(s) that use a table of tables by name without calling the member that holds " + name + " were left out (`refs TABLE` lists them)"

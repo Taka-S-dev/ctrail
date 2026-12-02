@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -159,6 +160,82 @@ func tableMemberUses(line, table string) []tableUse {
 		u.member = line[j:e]
 		u.call = skip(e) < len(line) && line[skip(e)] == '('
 		out = append(out, u)
+	}
+	return out
+}
+
+// keepTableCalls は callers で、表 table を名前で使う行のうち、関数の入っているメンバー
+// member に届きうるものだけを残す（impact の fromTableUses と同じ決まり）。
+//
+// その関数の中で member を通して呼ぶなら残して上へ辿る。表を名前だけで使う（返す、比べる、
+// 大きさを見る）なら行は残すが上へは辿らない（関数に渡す所は辿る）。別のメンバーを通す使用しか無い関数は
+// mdreadv に届かないので外し、数える。関数の外の行と表の行は今までどおり。
+func (e *Engine) keepTableCalls(nodes []CallerNode, table, member string, res *CallersResult) []CallerNode {
+	kept := nodes[:0]
+	cut := 0
+	for _, n := range nodes {
+		if n.Func == "" || n.Table || n.Grammar || n.Define != "" {
+			kept = append(kept, n)
+			continue
+		}
+		abs := e.Abs(n.File)
+		lines := []int{n.CallLine}
+		for _, mc := range n.MoreCalls {
+			lines = append(lines, mc.CallLine)
+		}
+		held, other, plain := false, false, false
+		for _, l := range lines {
+			for _, u := range tableMemberUses(e.codeLine(abs, l, n.Text), table) {
+				switch {
+				case u.member == member:
+					held = true
+				case u.member != "":
+					other = true
+				default:
+					plain = true
+				}
+			}
+		}
+		switch {
+		case held || !plain && !other || callsMember(abs, n.CallLine, member):
+			// 行から使い方が読めないもの（マクロの中）も、今までどおり辿る
+			kept = append(kept, n)
+		case plain:
+			// 登録の関数に渡す所は、誰が登録するかを見せるので辿る（呼び出しの道は、メンバーの
+			// 型での検索が拾う）。返す・比べる・大きさを見るだけの所は辿らない
+			if _, _, ok := passedAt(n.Text, table); !ok {
+				_, _, ok = passedAt(callTextAround(abs, n.CallLine), table)
+				n.tableUse = !ok
+			}
+			kept = append(kept, n)
+		default:
+			cut++
+		}
+	}
+	if cut > 0 {
+		res.TableOther += cut
+		if !slices.Contains(res.TableOtherIn, table) {
+			res.TableOtherIn = append(res.TableOtherIn, table)
+		}
+	}
+	return kept
+}
+
+// dropSameFuncs は rows のうち、have に同じ関数（ファイルと名前）の行があるものを落とす。
+func dropSameFuncs(rows, have []CallerNode) []CallerNode {
+	if len(have) == 0 {
+		return rows
+	}
+	seen := map[string]bool{}
+	for _, h := range have {
+		seen[h.Func+"@"+h.File] = true
+	}
+	out := rows[:0:0]
+	for _, r := range rows {
+		if r.Func != "" && seen[r.Func+"@"+r.File] {
+			continue
+		}
+		out = append(out, r)
 	}
 	return out
 }
