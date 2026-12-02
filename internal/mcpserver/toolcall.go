@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -98,6 +97,7 @@ func errorResult(msg string) *mcp.CallToolResult {
 // normalize は引数を読み替える: 別名を本当の名前に、配列を取る引数に渡された文字列を
 // 1つの要素の配列に（"A,B" は level では分ける）、選べる値の大文字小文字を合わせる。
 // file に渡されたファイルが無ければ、ここで read と同じ文で断る（OS の生の誤りを見せない）。
+// パスの引数がルートの外を指せば断る。
 func (r *registry) normalize(tool string, raw json.RawMessage, e *engine.Engine) (json.RawMessage, int, error) {
 	ts := r.tools[tool]
 	if ts == nil {
@@ -171,13 +171,14 @@ func (r *registry) normalize(tool string, raw json.RawMessage, e *engine.Engine)
 		}
 	}
 	if e != nil {
-		for _, k := range []string{"file", "diff_file"} {
-			f, ok := m[k].(string)
-			if !ok || f == "" || ts.arg(k) == nil {
+		// パスはルートの下に限る（paths.go）。file と diff_file は在ることも確かめる
+		for _, a := range pathArgs {
+			f, ok := m[a.name].(string)
+			if !ok || f == "" || ts.arg(a.name) == nil {
 				continue
 			}
-			if _, err := os.Stat(e.Abs(f)); err != nil {
-				return nil, 0, errors.New(f + " not found (relative paths are joined with the root, not the working directory)")
+			if _, err := inRoot(e, f, a.must); err != nil {
+				return nil, 0, err
 			}
 		}
 	}

@@ -5,7 +5,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1082,17 +1081,14 @@ func buildStructure(ctx context.Context, req *mcp.CallToolRequest, e *engine.Eng
 	})
 }
 
-// diffText は impact_diff の差分の文を返す。diff_file はルートからの相対（または絶対）。
+// diffText は impact_diff の差分の文を返す。diff_file はルートからの相対（または絶対）で、
+// ルートの下のふつうのファイルに限る。
 func diffText(e *engine.Engine, in impactDiffIn) (string, error) {
 	switch {
 	case in.Diff != "" && in.DiffFile != "":
 		return "", errors.New("pass diff or diff_file, not both")
 	case in.DiffFile != "":
-		b, err := os.ReadFile(e.Abs(in.DiffFile))
-		if err != nil {
-			return "", errors.New(in.DiffFile + " could not be read (relative paths are joined with the root)")
-		}
-		return string(b), nil
+		return readDiffFile(e, in.DiffFile)
 	case in.Diff == "":
 		return "", errors.New("pass diff (the text of a unified diff) or diff_file (a patch file under the root)")
 	}

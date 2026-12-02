@@ -235,7 +235,9 @@ CLI). Every tool is marked read-only (MCP tool annotations) except `index`, whic
 index files without touching the sources, so a client can let the query tools run without
 asking. The input schemas list the allowed values and ranges, so a wrong value (a `depth`
 past its maximum, an unknown `kind`) is refused with the valid arguments instead of being
-rounded or answered empty. Hints and errors name the tools' arguments (`dir`,
+rounded or answered empty. Paths (`file`, `diff_file`, `dir`, `scope`, `focus`) must stay
+under the root after links are followed, and a `diff_file` must be a regular file of at most
+16 MB; the CLI has no such limit. Hints and errors name the tools' arguments (`dir`,
 `index {"update":true}`) rather than CLI flags. Text answers are cut at 24,000 characters,
 keeping the hint lines (`max_chars` changes it: 0 for no limit as in the CLI, else at least
 300, and the index warning counts toward it). `json: true` returns compact JSON under the
