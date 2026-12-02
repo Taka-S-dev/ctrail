@@ -85,6 +85,8 @@ type RaiseHop struct {
 	Func string `json:"func"`
 	File string `json:"file"`
 	Line int    `json:"line"`
+	// Through は、次の関数を関数ポインタを通して呼んでいること（"->smgr_readv"）
+	Through string `json:"through,omitempty"`
 }
 
 // RaiseSite はエラーを出す（止める）1 か所。
@@ -120,8 +122,10 @@ type RaisesResult struct {
 	Funcs     int    `json:"funcs"`
 	Skipped   int    `json:"skipped,omitempty"`
 	Truncated string `json:"truncated,omitempty"` // 打ち切った理由（time、functions）
-	Elapsed   string `json:"elapsed,omitempty"`
-	Hint      string `json:"hint,omitempty"`
+	// PointerCalls は、関数ポインタを通す呼び出しのうち、行き先を読まなかったもの（FILE:LINE ->m）
+	PointerCalls []string `json:"pointer_calls,omitempty"`
+	Elapsed      string   `json:"elapsed,omitempty"`
+	Hint         string   `json:"hint,omitempty"`
 }
 
 const (
@@ -130,6 +134,11 @@ const (
 	raisesFanout       = 40 // 1 関数あたりにたどる呼び出し先の上限（path と同じ）
 	raisesVisitBudget  = 200
 	raisesTimeBudget   = 20 * time.Second
+	raisesWorkers      = 6 // 1 つの段の関数を並べて読む数
+	// raisesPointerLookups は関数ポインタを通す呼び出しの行き先を引く数の上限（1 回が重い）、
+	// raisesPointerFanout は 1 つの呼び出しから読む行き先の数
+	raisesPointerLookups = 8
+	raisesPointerFanout  = 4
 )
 
 // Raises は関数 F と、そこから depth 段までの呼び出し先の中の、エラーを出す所を重さごとに返す。
@@ -173,31 +182,77 @@ func (e *Engine) Raises(ctx context.Context, o RaisesOptions) (RaisesResult, err
 		name, abs string
 		line      int
 		via       []RaiseHop
+		score     int
+	}
+	// read は 1 つの関数を読んだ結果（並べて読み、読んだ順に関係なく node の順にまとめる）
+	type read struct {
+		done  bool
+		found []RaiseSite
+		spans [][2]int
+		set   calleeSet
+		err   error
+	}
+	// ptrCall は関数ポインタを通す呼び出し 1 つ。near は起点の関数と共通のディレクトリの深さ
+	type ptrCall struct {
+		n    node
+		rel  string
+		ic   IndirectCall
+		near int
 	}
 	var sites []RaiseSite
 	seenSite := map[string]bool{}
 	visited := map[string]bool{name + "@" + res.File: true}
 	level := []node{{name: name, abs: abs, line: fr.Start}}
 	opts := CalleesOptions{}
+	deadline := t0.Add(raisesTimeBudget)
+	lookups := 0 // 関数ポインタの行き先を引いた数
+	var unfollowed []string
+	sizes := map[string][]search.FuncRange{}
 	for d := 0; len(level) > 0; d++ {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		// 読む数の上限の外は読まない（点数の高い順に並べてある）
+		if room := raisesVisitBudget - res.Funcs; len(level) > room {
+			res.Skipped += len(level) - room
+			res.Truncated = "functions"
+			level = level[:max(room, 0)]
+		}
+		reads := make([]read, len(level))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, raisesWorkers)
+		for i, n := range level {
+			wg.Add(1)
+			go func(i int, n node) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if ctx.Err() != nil || time.Now().After(deadline) {
+					return
+				}
+				r := read{done: true}
+				r.found, r.spans = scanErrSites(n.abs, n.line)
+				if d < depth {
+					r.set, _, _, r.err = e.calleeLevel(ctx, n.abs, n.line, 0, n.name, opts, nil, false)
+				}
+				reads[i] = r
+			}(i, n)
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
 		var next []node
-		for _, n := range level {
-			if ctx.Err() != nil {
-				return res, ctx.Err()
-			}
-			if time.Since(t0) > raisesTimeBudget {
+		var ptrs []ptrCall
+		for i, n := range level {
+			r := reads[i]
+			if !r.done {
 				res.Truncated = "time"
 				res.Skipped++
 				continue
 			}
-			if res.Funcs >= raisesVisitBudget {
-				res.Truncated = "functions"
-				res.Skipped++
-				continue
-			}
 			res.Funcs++
-			found, spans := scanErrSites(n.abs, n.line)
-			for _, s := range found {
+			for _, s := range r.found {
 				key := n.abs + ":" + strconv.Itoa(s.Line)
 				if seenSite[key] {
 					continue
@@ -206,16 +261,21 @@ func (e *Engine) Raises(ctx context.Context, o RaisesOptions) (RaisesResult, err
 				s.Func, s.File, s.Via = n.name, e.Rel(n.abs), n.via
 				sites = append(sites, s)
 			}
-			if d >= depth {
+			if d >= depth || r.err != nil {
 				continue
 			}
-			set, _, _, err := e.calleeLevel(ctx, n.abs, n.line, 0, n.name, opts, nil, false)
-			if err != nil {
-				continue
+			rel := e.Rel(n.abs)
+			// 呼び出し先は、読みに行く価値の高い順に（ログの文を組み立てる関数は読まない）
+			cands := append([]Callee(nil), r.set.direct...)
+			scores := make(map[string]int, len(cands))
+			for _, c := range cands {
+				sc, _ := e.calleeInterest(c, rel, sizes)
+				scores[c.Name] = sc
 			}
+			sort.SliceStable(cands, func(i, j int) bool { return scores[cands[i].Name] > scores[cands[j].Name] })
 			taken := 0
-			for _, c := range set.direct {
-				if !c.Follow || c.Def == nil || c.Kind != "func" || inSpans(spans, c.CallLine) || errSiteRuleFor(c.Name) != nil || c.ViaMacro != "" && errSiteRuleFor(c.ViaMacro) != nil {
+			for _, c := range cands {
+				if !c.Follow || c.Def == nil || c.Kind != "func" || inSpans(r.spans, c.CallLine) || errSiteRuleFor(c.Name) != nil || c.ViaMacro != "" && errSiteRuleFor(c.ViaMacro) != nil || reNoiseCall.MatchString(c.Name) {
 					continue // エラーを出す仕組みそのもの（errstart、ERR_new）は中まで読まない
 				}
 				key := c.Name + "@" + c.Def.File
@@ -229,12 +289,68 @@ func (e *Engine) Raises(ctx context.Context, o RaisesOptions) (RaisesResult, err
 				}
 				visited[key] = true
 				taken++
-				via := append(append([]RaiseHop(nil), n.via...), RaiseHop{Func: n.name, File: e.Rel(n.abs), Line: c.CallLine})
-				next = append(next, node{name: c.Name, abs: e.Abs(c.Def.File), line: c.Def.Line, via: via})
+				via := append(append([]RaiseHop(nil), n.via...), RaiseHop{Func: n.name, File: rel, Line: c.CallLine})
+				next = append(next, node{name: c.Name, abs: e.Abs(c.Def.File), line: c.Def.Line, via: via, score: scores[c.Name]})
+			}
+			for _, ic := range r.set.indirect {
+				ptrs = append(ptrs, ptrCall{n: n, rel: rel, ic: ic, near: sharedDirDepth(rel, res.File)})
 			}
 		}
+		// 関数ポインタを通す呼び出しの行き先も読む（callees と同じ引き方）。1 回が重いので、
+		// 起点の関数に近いディレクトリの呼び出しから数を限って引く（メモリやハッシュの表の
+		// ような汎用の部品の ->alloc より、同じ部分の ->smgr_readv）
+		sort.SliceStable(ptrs, func(i, j int) bool { return ptrs[i].near > ptrs[j].near })
+		k := min(len(ptrs), max(raisesPointerLookups-lookups, 0))
+		if time.Now().After(deadline) {
+			k = 0
+		}
+		lookups += k
+		targets := make([][]string, k)
+		var pw sync.WaitGroup
+		for i := 0; i < k; i++ {
+			pw.Add(1)
+			go func(i int) {
+				defer pw.Done()
+				targets[i], _ = e.raisesPointerTargets(ctx, ptrs[i].rel, ptrs[i].ic)
+			}(i)
+		}
+		pw.Wait()
+		for i, p := range ptrs {
+			label := ptrLabel(p.ic)
+			at := p.rel + ":" + strconv.Itoa(p.ic.CallLine) + " " + label
+			if i >= k {
+				unfollowed = append(unfollowed, at)
+				continue
+			}
+			if len(targets[i]) == 0 {
+				unfollowed = append(unfollowed, at+" (no target found)")
+				continue
+			}
+			for j, t := range targets[i] {
+				if j == raisesPointerFanout {
+					unfollowed = append(unfollowed, at+" ("+strconv.Itoa(len(targets[i])-j)+" more target(s))")
+					break
+				}
+				l := e.linkageOf(ctx, t)
+				if len(l.defs) == 0 {
+					continue
+				}
+				def := l.defs[0]
+				key := t + "@" + def.File
+				if visited[key] {
+					continue
+				}
+				visited[key] = true
+				via := append(append([]RaiseHop(nil), p.n.via...), RaiseHop{Func: p.n.name, File: p.rel, Line: p.ic.CallLine, Through: label})
+				// 関数ポインタの行き先は、それぞれが本当の処理（mdreadv）のことが多い
+				next = append(next, node{name: t, abs: e.Abs(def.File), line: def.Line, via: via, score: 20})
+			}
+		}
+		// 次の段は点数の高い順に読む（時間で切れても、読む価値の高い関数を先に読んでいる）
+		sort.SliceStable(next, func(i, j int) bool { return next[i].score > next[j].score })
 		level = next
 	}
+	res.PointerCalls = unfollowed
 
 	// 実行の条件（[when]）と #if を付ける
 	var g guardCache
@@ -247,17 +363,28 @@ func (e *Engine) Raises(ctx context.Context, o RaisesOptions) (RaisesResult, err
 		sites[i].Cond = c
 	}
 	byLevel := map[string][]RaiseSite{}
+	// 重さが変数の所（ereport(elevel, ...)）は、ERROR のような重さを聞かれたときも残す。
+	// 呼ぶ側が ERROR を渡すかもしれない（読み出しの失敗の報告 md_readv_report がそう）
+	keepVar := want[strings.ToLower(levelError)] || want[strings.ToLower(levelFatal)] || want[strings.ToLower(levelPanic)]
+	keptVar := 0
 	for _, s := range sites {
 		if len(want) > 0 && !want[strings.ToLower(s.Level)] {
-			continue
+			if !(keepVar && s.Level == levelVar) {
+				continue
+			}
+			keptVar++
 		}
 		byLevel[s.Level] = append(byLevel[s.Level], s)
 		res.Total++
 	}
 	for _, l := range RaiseLevels {
 		if ss := byLevel[l]; len(ss) > 0 {
-			// 起点に近い順、同じ深さなら場所の順
+			// 本物のエラー（読めない、足りない）を先に、switch の default の「知らない値」と
+			// プロセスを終える所は後に。その中で起点に近い順、同じ深さなら場所の順
 			sort.SliceStable(ss, func(i, j int) bool {
+				if ri, rj := routineSite(ss[i]), routineSite(ss[j]); ri != rj {
+					return !ri
+				}
 				if len(ss[i].Via) != len(ss[j].Via) {
 					return len(ss[i].Via) < len(ss[j].Via)
 				}
@@ -272,13 +399,73 @@ func (e *Engine) Raises(ctx context.Context, o RaisesOptions) (RaisesResult, err
 	res.Elapsed = time.Since(t0).Round(time.Millisecond).String()
 	switch {
 	case res.Truncated != "":
-		res.Hint = "stopped early (" + res.Truncated + "); " + strconv.Itoa(res.Skipped) + " callee(s) not read: lower --depth, or ask raises on one of the callees"
+		res.Hint = "stopped early (" + res.Truncated + "); " + strconv.Itoa(res.Skipped) + " callee(s) not read (the more likely ones were read first): lower --depth, or ask raises on one of the callees"
 	case res.Total == 0 && len(want) > 0 && len(sites) > 0:
 		res.Hint = "error sites were found, but none at the level asked for; drop --level to see them"
 	case res.Total == 0:
-		res.Hint = "no error site seen; calls through function pointers and error macros not in the table are not followed"
+		res.Hint = "no error site seen; error macros not in the table are not followed"
+	}
+	if keptVar > 0 {
+		res.Hint = joinNote(res.Hint, strconv.Itoa(keptVar)+" site(s) whose level comes from a variable are kept: the caller may pass the level asked for")
+	}
+	if n := len(res.PointerCalls); n > 0 {
+		shown := res.PointerCalls
+		if len(shown) > 3 {
+			shown = shown[:3]
+		}
+		h := strconv.Itoa(n) + " call(s) through function pointers not followed (" + strings.Join(shown, ", ")
+		if n > len(shown) {
+			h += ", ..."
+		}
+		res.Hint = joinNote(res.Hint, h+"); run `targets FILE:LINE` and raises on a target")
+	}
+	if depth <= raisesDefaultDepth && res.Truncated == "" {
+		res.Hint = joinNote(res.Hint, strconv.Itoa(depth)+" callee level(s) read; --depth 4 reads deeper")
 	}
 	return res, nil
+}
+
+// reRoutineMsg は、本物のエラーではなく「あり得ない値」を言うだけの決まり文句の頭。
+var reRoutineMsg = regexp.MustCompile(`(?i)"\s*(?:unrecognized|unexpected|unknown|invalid)\b`)
+
+// routineSite は、読む価値の低いエラーの所か: switch の default で知らない値を言うもの
+// （`elog(ERROR, "unrecognized ...")`）と、プロセスを終える所（exit、proc_exit の中）。
+func routineSite(s RaiseSite) bool {
+	if reRoutineMsg.MatchString(s.Text) {
+		return true
+	}
+	for _, w := range s.When {
+		if strings.Contains(w, "default") {
+			return true
+		}
+	}
+	return s.Level == levelExit
+}
+
+// sharedDirDepth は 2 つのファイル（root からの相対）の、共通のディレクトリの段の数。
+func sharedDirDepth(a, b string) int {
+	pa, pb := strings.Split(a, "/"), strings.Split(b, "/")
+	n := 0
+	for n < len(pa)-1 && n < len(pb)-1 && pa[n] == pb[n] {
+		n++
+	}
+	return n
+}
+
+// raisesPointerTargets は関数ポインタを通す呼び出し ic の行き先の関数の名前。
+func (e *Engine) raisesPointerTargets(ctx context.Context, rel string, ic IndirectCall) ([]string, error) {
+	if ic.Pointer {
+		return e.indirectTargetNames(ctx, rel, &ic)
+	}
+	t, err := e.Targets(ctx, TargetsOptions{File: rel, Line: ic.CallLine, Member: ic.Name, noDefs: true})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, x := range t.Targets {
+		out = append(out, x.Func)
+	}
+	return out, nil
 }
 
 func errSiteRuleFor(name string) *errSiteRule {

@@ -359,9 +359,11 @@ left out of the links. `next:` skips an error-report function entered through a 
   `*free`/`*put`/`*release`/`*destroy`/`*close` call, but ownership moved some other way is not
   seen. Paths that jump backward can be missed.
 - **`raises`** finds error calls (PANIC, BUG, abort, exit, FATAL, ERROR, WARN, assert, OpenSSL
-  errors, ...) in the callees reached by name, with the chain and `[when]` of each. Calls
-  through function pointers are not followed, and it stops at 200 functions or 20 s: an empty
-  level is "not seen", not "cannot happen".
+  errors, ...) in the callees, with the chain and `[when]` of each. It follows a few calls
+  through function pointers to their targets (hop `through ->m`) and lists the ones it did not;
+  run `raises` on a target from that list. It reads the more likely callees first and stops at
+  200 functions or 20 s: an empty level is "not seen", not "cannot happen". "unrecognized ..."
+  default branches come last; with `--level ERROR`, sites whose level is a variable stay in.
 - **`members --layout`** is an estimate: natural alignment, the first branch of each `#if`,
   `packed`/`aligned(N)` read, `#pragma pack` not. After a member whose size it cannot tell,
   offsets are `+N` from the end of that member; check an offset against the compiler before relying on it.

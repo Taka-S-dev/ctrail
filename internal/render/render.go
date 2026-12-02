@@ -2768,7 +2768,11 @@ func Raises(r engine.RaisesResult) string {
 			if len(s.Via) > 0 {
 				var hops []string
 				for _, h := range s.Via {
-					hops = append(hops, h.Func+":"+strconv.Itoa(h.Line))
+					hop := h.Func + ":" + strconv.Itoa(h.Line)
+					if h.Through != "" {
+						hop += " through " + h.Through
+					}
+					hops = append(hops, hop)
 				}
 				b.line("      via %s > %s", strings.Join(hops, " > "), s.Func)
 			}
