@@ -45,8 +45,9 @@ func (c *call) localPath(p string) string {
 	if rel == filepath.ToSlash(filepath.Clean(filepath.FromSlash(p))) {
 		return rel
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err == nil && c.notes != nil && filepath.Clean(p) != "." {
-		fmt.Fprintf(c.notes, "note: %s is read from the current folder (%s); the root has a %s too (give its full path to read that one)\n", p, rel, p)
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err == nil && filepath.Clean(p) != "." {
+		// 回っている表示を消してから言う（c.note）
+		c.note(fmt.Sprintf("note: %s is read from the current folder (%s); the root has a %s too (give its full path to read that one)", p, rel, p))
 	}
 	return rel
 }

@@ -627,11 +627,13 @@ func firstArg(args []string) string {
 	return ""
 }
 
-// note は stderr に 1 行出す（テストで notes が無いときは出さない）。
+// note は stderr に 1 行出す（テストで notes が無いときは出さない）。設定の値やパスなど、
+// 木の中から取った文字を含むことがあるので、制御文字は ? にする（端末の色や題名を
+// 書き換える逃がしの列を、そのまま端末に送らない）。改行とタブは残す。
 func (c *call) note(s string) {
 	c.spin.clear()
 	if c.notes != nil {
-		fmt.Fprintln(c.notes, s)
+		fmt.Fprintln(c.notes, printableText(s))
 	}
 }
 

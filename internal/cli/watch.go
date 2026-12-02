@@ -190,6 +190,19 @@ func sanitizeState(s engine.IndexState) engine.IndexState {
 	return s
 }
 
+// printableText は printable と同じだが、改行とタブは残す（何行かの文のため）。
+func printableText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 // printable は C0・C1 の制御文字と DEL を ? に置き換える。
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {

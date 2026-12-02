@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -119,6 +120,8 @@ func CheckConfig(root string) []string {
 				if json.Unmarshal(l["func"], &fn) != nil || fn == "" {
 					out = append(out, at+` has no "func" (the function's name); it is ignored`)
 				}
+				// 木の中の設定の値なので、引用して書く（制御文字をそのまま端末に送らない）
+				fn = strconv.Quote(fn)
 				if err := json.Unmarshal(l["op"], &op); err != nil || !contains(LockOps, op) {
 					msg := fmt.Sprintf("%s (%s): \"op\" must be one of %s, not %s; it is ignored", at, fn, strings.Join(LockOps, ", "), rawOrMissing(l["op"]))
 					if s := closestWord(op, LockOps); op != "" && s != "" {
