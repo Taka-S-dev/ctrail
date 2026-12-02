@@ -114,6 +114,8 @@ type CallersResult struct {
 	Callers   []CallerNode `json:"callers"`
 	Engine    string       `json:"engine,omitempty"`
 	Truncated bool         `json:"truncated,omitempty"`
+	// Cap は、直接の呼び出し元の一覧を切ったときの上限（関数の数。パスの順の先頭から取った）
+	Cap int `json:"cap,omitempty"`
 	// Dropped は名前は合うが、別のファイルにある同名の定義（static）に届く呼び出しとして外した数
 	Dropped int `json:"dropped,omitempty"`
 	// CompiledOut はビルドの設定で切れているとして落とした行の数（only-built）
@@ -181,7 +183,7 @@ func returnsTable(text, table string) bool {
 
 // callerSites は1段ぶんの呼び出し元。名前を書き出すだけの行（EXPORT_SYMBOL）は外す。
 func (e *Engine) callerSites(ctx context.Context, word, dir, glob string) ([]search.CallSite, string, bool, error) {
-	sites, engine, truncated, err := e.callerSitesRaw(ctx, word, dir, glob)
+	sites, engine, truncated, err := e.callerSitesRaw(ctx, word, dir, glob, callerSitesCap)
 	sites, _ = splitExports(sites, word)
 	return sites, engine, truncated, err
 }
@@ -238,8 +240,16 @@ func exportMacro(text, word string) string {
 	return m[1]
 }
 
-// callerSitesRaw は callerSites の、書き出しの行を外す前。
-func (e *Engine) callerSitesRaw(ctx context.Context, word, dir, glob string) ([]search.CallSite, string, bool, error) {
+// callerSitesCap は 1 段ぶんの呼び出し元の一覧の上限（関数の数）。索引の順（パスの順）の
+// 先頭から取るので、超えたときの一覧は前の方のディレクトリに偏った抜き出しになる。
+// callerSitesAllCap は数えるため（--group）に全部を読むときの上限。
+var (
+	callerSitesCap    = 1000
+	callerSitesAllCap = 20000
+)
+
+// callerSitesRaw は callerSites の、書き出しの行を外す前。limit は関数の数の上限。
+func (e *Engine) callerSitesRaw(ctx context.Context, word, dir, glob string, limit int) ([]search.CallSite, string, bool, error) {
 	scope, err := e.Dir(dir)
 	if err != nil {
 		return nil, "", false, err
@@ -251,7 +261,7 @@ func (e *Engine) callerSitesRaw(ctx context.Context, word, dir, glob string) ([]
 		Glob:        glob,
 		CallersOnly: true,
 		// これで全部かを見る一覧なので上限は高く取り、触れたら truncated で伝える
-		Limit: 1000,
+		Limit: limit,
 	})
 	if err != nil {
 		return sites, engine, truncated, err
@@ -326,6 +336,9 @@ type CallersOptions struct {
 	Value string
 	// Held は、呼び出しの行ごとに、そこで持っているロックを付けること
 	Held bool
+	// All は、直接の呼び出し元を上限（callerSitesCap）で切らずに全部読むこと。所ごとに数える
+	// （--group）ときに使う。先頭の 1000 件だけを数えると、パスの順で前のディレクトリに偏る
+	All bool
 }
 
 func (e *Engine) Callers(ctx context.Context, word, dir, glob string, depth int) (CallersResult, error) {
@@ -399,7 +412,11 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 	expand = func(w, wFile string, level int) ([]CallerNode, error) {
 		r, seen := raw[w]
 		if !seen {
-			r.sites, r.engine, r.truncated, r.err = e.callerSitesRaw(ctx, w, dir, glob)
+			limit := callerSitesCap
+			if o.All && level == 1 {
+				limit = callerSitesAllCap
+			}
+			r.sites, r.engine, r.truncated, r.err = e.callerSitesRaw(ctx, w, dir, glob, limit)
 			var exp []search.CallSite
 			r.sites, exp = splitExports(r.sites, w)
 			if level == 1 {
@@ -438,6 +455,12 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 		}
 		if truncated {
 			res.Truncated = true
+			if level == 1 {
+				res.Cap = callerSitesCap
+				if o.All {
+					res.Cap = callerSitesAllCap
+				}
+			}
 		}
 		nodes := make([]CallerNode, 0, len(sites))
 		for _, s := range sites {
@@ -739,6 +762,17 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 	switch {
 	case res.Fanout:
 		res.Hint = "stopped walking up (" + strconv.Itoa(callersExpandMax) + " functions or 20s; rows marked [not walked]); narrow with --dir or --glob, or ask for one caller at a time"
+	case res.Truncated && res.Engine == "gtags":
+		// 索引は全部の参照を返している。切ったのは一覧の上限で、索引の順（パスの順）の先頭から
+		// 取ったもの
+		switch {
+		case res.Cap == 0:
+			res.Hint = "callers further up were capped at " + strconv.Itoa(callerSitesCap) + " per function, so the upper levels are a sample; narrow with --dir/--glob"
+		case o.All:
+			res.Hint = "more than " + strconv.Itoa(res.Cap) + " calling functions: even the counts are of the first " + strconv.Itoa(res.Cap) + " by path; narrow with --dir/--glob"
+		default:
+			res.Hint = "more than " + strconv.Itoa(res.Cap) + " calling functions: the list is the first " + strconv.Itoa(res.Cap) + " by path (a sample that leans to the first directories), not every caller; narrow with --dir/--glob, or count every call site by place with --group dir"
+		}
 	case res.Truncated:
 		res.Hint = "the caller list was capped by the text-scan fallback, so this is a sample; build a gtags index (`ctrail index`) for every caller, or narrow with --dir/--glob"
 	case annotate:

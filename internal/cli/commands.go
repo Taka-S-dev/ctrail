@@ -289,7 +289,7 @@ func cmdCallers(ctx context.Context, c *call) error {
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
-	r, err := e.CallersWith(ctx, engine.CallersOptions{Word: c.pos[0], Dir: *dir, Glob: *glob, Depth: *depth, Arg: *arg, Value: *value, Held: *held})
+	r, err := e.CallersWith(ctx, engine.CallersOptions{Word: c.pos[0], Dir: *dir, Glob: *glob, Depth: *depth, Arg: *arg, Value: *value, Held: *held, All: *group != ""})
 	if err != nil {
 		return err
 	}

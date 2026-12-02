@@ -301,7 +301,7 @@ type callersIn struct {
 	Arg   int    `json:"arg,omitempty" jsonschema:"show what each call passes as this argument (1-based), counted"`
 	Value string `json:"value,omitempty" jsonschema:"with arg: keep calls passing this (text, regex or same macro value)"`
 	Held  bool   `json:"held,omitempty" jsonschema:"locks each caller holds at the call"`
-	Group string `json:"group,omitempty" jsonschema:"count the direct calls per func, file or dir instead of listing them"`
+	Group string `json:"group,omitempty" jsonschema:"count every direct call per func, file or dir instead of listing them (reads all of them, not only the first 1000 a plain list holds)"`
 	GraphOpt
 	ProfileOpt
 	JSONOpt
@@ -672,7 +672,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			if err != nil {
 				return nil, nil, err
 			}
-			r, err := e.CallersWith(ctx, engine.CallersOptions{Word: in.Word, Dir: in.Dir, Glob: in.Glob, Depth: in.Depth, Arg: in.Arg, Value: in.Value, Held: in.Held})
+			r, err := e.CallersWith(ctx, engine.CallersOptions{Word: in.Word, Dir: in.Dir, Glob: in.Glob, Depth: in.Depth, Arg: in.Arg, Value: in.Value, Held: in.Held, All: in.Group != ""})
 			if err != nil {
 				return nil, nil, err
 			}

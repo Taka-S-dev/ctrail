@@ -713,7 +713,11 @@ func Callers(r engine.CallersResult) string {
 		if r.Depth > 1 {
 			how = "narrow with --dir, --glob or a lower --depth, or count them with --group dir"
 		}
-		b.line("  ... %d more of %d rows not shown; where they are:", rows-maxRows*3, rows)
+		of := ""
+		if r.Truncated {
+			of = " (counted in the capped sample only)"
+		}
+		b.line("  ... %d more of %d rows not shown; where they are%s:", rows-maxRows*3, rows, of)
 		for _, l := range cutSummary(hidden, 480) {
 			b.line("  %s", l)
 		}
@@ -747,6 +751,13 @@ func callerCounts(r engine.CallersResult) string {
 		}
 		count(r.Callers)
 		s += fmt.Sprintf("; %d row(s) over all levels", rows)
+	}
+	switch {
+	case r.Truncated && r.Cap > 0:
+		// 数は上限で切った一覧のもの。全部の数ではない
+		s += fmt.Sprintf(" (capped: the first %d calling functions by path, a sample)", r.Cap)
+	case r.Truncated:
+		s += " (capped: a sample)"
 	}
 	return s
 }
