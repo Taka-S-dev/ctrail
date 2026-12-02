@@ -442,6 +442,12 @@ func (e *Engine) Macros(ctx context.Context, names []string) ([]MacroValue, erro
 				}
 			}
 			sort.Strings(mv.Via)
+		} else if v, final, ok := e.valueByExpansion(ctx, mv.Def, n); ok {
+			mv.Value = strconv.FormatInt(v, 10)
+			if v >= 0 {
+				mv.Hex = "0x" + strconv.FormatInt(v, 16)
+			}
+			mv.Via = []string{"expands to " + final}
 		} else if d, ok := e.functionMacro(mv.Def); ok {
 			// 関数形式: 値が無いのは当然なので、足りない名前の手掛かりではなく定義を見せる
 			mv.Function, mv.Params, mv.Body = true, d.Params, strings.TrimSpace(d.Body)
@@ -467,6 +473,25 @@ func (e *Engine) Macros(ctx context.Context, names []string) ([]MacroValue, erro
 		out = append(out, mv)
 	}
 	return out, nil
+}
+
+// valueByExpansion は object 形式のマクロ name（定義は def）を、関数形式のマクロや ## も
+// 含めて展開してから計算する。値の連なりを辿る計算は object 形式のマクロだけを辿るので、
+// BIT(1) や _IOR(...) で書いた定数はこちらで計算する。定義が複数あって選べないとき、
+// 展開を上限で止めたときは計算しない。final は展開した式。
+func (e *Engine) valueByExpansion(ctx context.Context, def *Loc, name string) (int64, string, bool) {
+	if def == nil {
+		return 0, "", false
+	}
+	if _, fn := e.functionMacro(def); fn {
+		return 0, "", false
+	}
+	r, err := e.Expand(ctx, ExpandOptions{Expr: name})
+	if err != nil || ctx.Err() != nil || r.Stopped != "" || r.Macros == 0 || len(r.Choices) > 0 {
+		return 0, "", false // 途中で切れた展開は計算しない
+	}
+	v, ok := search.EvalConstExpr(r.Final, nil, search.CastTypes(e.Root))
+	return v, r.Final, ok
 }
 
 // functionMacro は def の #define が関数形式ならその定義を返す。

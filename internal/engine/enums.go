@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
 )
@@ -255,6 +256,27 @@ func (e *Engine) Values(ctx context.Context, value, prefix string, limit int) (V
 	return e.ValuesWith(ctx, ValueOptions{Value: value, Prefix: prefix, Limit: limit})
 }
 
+// valueExpandMax は value の 1 回の問いで、展開してから計算する #define の数の上限。
+const (
+	valueExpandMax    = 48
+	valueExpandBudget = 200 * time.Millisecond
+)
+
+// reCallInExpr は式の中の呼び出しの形（BIT(1)、_IOR(...)）。
+var reCallInExpr = regexp.MustCompile(`[A-Za-z_]\w*\s*\(`)
+
+// mayExpandToConst は、#define の置換部 expr が、関数形式のマクロを展開すれば整数に
+// なりうるか。呼び出しの形が無ければ展開しても変わらない。sizeof などは展開しても
+// 計算できない。
+func mayExpandToConst(expr string) bool {
+	for _, w := range []string{"sizeof", "offsetof", "typeof", "__builtin", "\""} {
+		if strings.Contains(expr, w) {
+			return false
+		}
+	}
+	return reCallInExpr.MatchString(expr)
+}
+
 // ValuesWith は Values に --bits を足したもの。Bits なら、値のビットに収まる（0 でない）
 // 定数を全部集め、1 ビットの定数で値を組み立てる（bits.go）。
 func (e *Engine) ValuesWith(ctx context.Context, o ValueOptions) (ValueResult, error) {
@@ -417,10 +439,19 @@ func (e *Engine) ValuesWith(ctx context.Context, o ValueOptions) (ValueResult, e
 	}
 	// enum の値が揃ってから、それを使う #define を計算する
 	memo, memoOK = map[string]string{}, map[string]bool{}
+	expandTries, expandStart := 0, time.Now()
 	addDefine := func(name, file string, line int, expr string) {
 		v, ok := literalValue(expr)
 		if !ok {
 			v, ok = search.EvalConstExpr(expr, resolve, isType)
+		}
+		if !ok && expandTries < valueExpandMax && time.Since(expandStart) < valueExpandBudget && mayExpandToConst(expr) {
+			// BIT(1) のような関数形式のマクロを通した値は、展開してから計算する。展開は
+			// 1 回ごとに定義を引くので、回数と時間に上限を付ける（超えた分は分からないに数える）
+			expandTries++
+			ectx, cancel := context.WithDeadline(ctx, expandStart.Add(valueExpandBudget))
+			v, _, ok = e.valueByExpansion(ectx, &Loc{File: e.Rel(file), Line: line}, name)
+			cancel()
 		}
 		if !ok {
 			res.Unknown++
