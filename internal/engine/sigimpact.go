@@ -37,6 +37,8 @@ type SigSite struct {
 	// Holds は、この関数ポインタに F を入れている所が見つかったこと（必ず型を合わせる）
 	Holds bool  `json:"holds,omitempty"`
 	Cond  *Cond `json:"cond,omitempty"`
+	// Uses はマクロの名前を使っている所の数（Macros の行。F を間接に呼ぶ所の数の目安）
+	Uses int `json:"uses,omitempty"`
 }
 
 // SigImpactResult は impact --signature の答え。
@@ -52,6 +54,10 @@ type SigImpactResult struct {
 	Stores    []SigSite `json:"stores"`
 	Pointers  []SigSite `json:"pointers"`
 	Macros    []SigSite `json:"macros"`
+	// Through は F を入れた表のメンバーを通して呼ぶ所（Into はそのメンバー）。引数を書き直す
+	// 必要がある。ThroughUnsure は受け手の型が読めずに数えなかった呼び出しの数
+	Through       []SigSite `json:"through"`
+	ThroughUnsure int       `json:"through_unsure,omitempty"`
 	// ArgCounts は呼び出しで見た引数の数ごとの呼び出しの数
 	ArgCounts map[string]int `json:"arg_counts,omitempty"`
 	Truncated bool           `json:"truncated,omitempty"`
@@ -60,14 +66,14 @@ type SigImpactResult struct {
 
 // Total は書き直す候補の数（定義を含む）。
 func (r SigImpactResult) Total() int {
-	return len(r.Defs) + len(r.Decls) + len(r.Calls) + len(r.Stores) + len(r.Pointers) + len(r.Macros)
+	return len(r.Defs) + len(r.Decls) + len(r.Calls) + len(r.Through) + len(r.Stores) + len(r.Pointers) + len(r.Macros)
 }
 
 const sigRefLimit = 5000
 
 // SignatureImpact は F のシグネチャを変えるときに直す所を並べる。
 func (e *Engine) SignatureImpact(ctx context.Context, word, dir string) (SigImpactResult, error) {
-	res := SigImpactResult{Func: word, Defs: []SigSite{}, Decls: []SigSite{}, Calls: []SigSite{}, Stores: []SigSite{}, Pointers: []SigSite{}, Macros: []SigSite{}}
+	res := SigImpactResult{Func: word, Defs: []SigSite{}, Decls: []SigSite{}, Calls: []SigSite{}, Stores: []SigSite{}, Pointers: []SigSite{}, Macros: []SigSite{}, Through: []SigSite{}}
 	name, _ := splitQualified(word)
 	if !reIdentifier.MatchString(name) {
 		return res, errors.New("pass a function name")
@@ -172,7 +178,9 @@ func (e *Engine) SignatureImpact(ctx context.Context, word, dir string) (SigImpa
 	if sig.ok {
 		res.Pointers = e.matchingPointers(ctx, scope, sig, map[string]bool{}, key)
 	}
-	for _, xs := range [][]SigSite{res.Decls, res.Calls, res.Stores, res.Pointers, res.Macros} {
+	e.sigThrough(ctx, &res)
+	e.sigMacroUses(ctx, res.Macros)
+	for _, xs := range [][]SigSite{res.Decls, res.Calls, res.Through, res.Stores, res.Pointers, res.Macros} {
 		sortSigSites(xs)
 	}
 	// F を入れている先の関数ポインタを先に出す（同じ型というだけのものより必ず直す）
@@ -203,7 +211,7 @@ func (e *Engine) SignatureImpact(ctx context.Context, word, dir string) (SigImpa
 	}
 	sort.SliceStable(res.Pointers, func(i, j int) bool { return res.Pointers[i].Holds && !res.Pointers[j].Holds })
 	locs := []Loc{}
-	all := [][]SigSite{res.Decls, res.Calls, res.Stores, res.Pointers, res.Macros}
+	all := [][]SigSite{res.Decls, res.Calls, res.Through, res.Stores, res.Pointers, res.Macros}
 	for _, xs := range all {
 		for _, x := range xs {
 			locs = append(locs, Loc{File: x.File, Line: x.Line})
@@ -229,6 +237,54 @@ func (e *Engine) SignatureImpact(ctx context.Context, word, dir string) (SigImpa
 		res.Hint = "the pointer types are matched by text (return and parameter types, names dropped); a pointer declared through another typedef, or a cast, is not seen"
 	}
 	return res, nil
+}
+
+// sigThrough は F を入れた表のメンバーを通して呼ぶ所を Through に足す（表ごと、メンバーごとに
+// 1 回）。呼び出しの引数の数も数える。
+func (e *Engine) sigThrough(ctx context.Context, res *SigImpactResult) {
+	done := map[string]bool{}
+	seen := map[string]bool{}
+	for _, st := range res.Stores {
+		if st.How != "table" || st.Into == "" {
+			continue
+		}
+		ow, mem, ok := strings.Cut(st.Into, ".")
+		if !ok || done[st.Into+"@"+st.Func] {
+			continue
+		}
+		done[st.Into+"@"+st.Func] = true
+		sites, unsure := e.memberCallSites(ctx, Slot{Struct: ow, Member: mem}, st.Func)
+		sites = e.dropCompiledOut(ctx, sites)
+		res.ThroughUnsure += unsure
+		for _, s := range sites {
+			k := search.FileKey(s.File) + ":" + strconv.Itoa(s.CallLine)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			x := SigSite{File: e.Rel(s.File), Line: s.CallLine, Func: s.Func, Text: strings.TrimSpace(s.Text), Into: st.Into, Args: -1}
+			if args, ok := memberCallArgs(e.Abs(s.File), s.CallLine, mem); ok {
+				x.Args = len(args)
+			}
+			res.Through = append(res.Through, x)
+		}
+	}
+}
+
+// sigMacroUses は F を呼ぶマクロごとに、その名前を使っている所の数を数える（索引の参照）。
+// signature を変えるだけならマクロの定義を直せば済むが、F の意味を変えるならそれだけの
+// 所に届く。
+func (e *Engine) sigMacroUses(ctx context.Context, ms []SigSite) {
+	n := 0
+	for i := range ms {
+		if ms[i].Name == "" || strings.HasPrefix(ms[i].How, "redefines") || n >= 30 {
+			continue
+		}
+		n++
+		if refs, ok := search.GtagsRawRefLines(ctx, ms[i].Name, e.Root); ok {
+			ms[i].Uses = len(refs)
+		}
+	}
 }
 
 func sortSigSites(xs []SigSite) {

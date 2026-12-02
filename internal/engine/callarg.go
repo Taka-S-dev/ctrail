@@ -258,6 +258,18 @@ func callArg(absFile string, line int, name string, n int) string {
 // callArgs は file の line 行から始まる name(...) の呼び出しの引数を並べる。読めなければ false。
 // 引数の無い呼び出し name() は 0 個。
 func callArgs(absFile string, line int, name string) ([]string, bool) {
+	return callArgsMatching(absFile, line, regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\s*\(`))
+}
+
+// memberCallArgs は line 行から始まる、メンバー member を通す呼び出し（`p->m(...)`、
+// `t[i].m(...)`、`(*p->m)(...)`）の引数を並べる。同じ名前の関数の定義が同じ行にあっても
+// そちらを読まない。
+func memberCallArgs(absFile string, line int, member string) ([]string, bool) {
+	return callArgsMatching(absFile, line, regexp.MustCompile(`(?:->|\.)\s*`+regexp.QuoteMeta(member)+`\s*\)?\s*\(`))
+}
+
+// callArgsMatching は re（終わりが呼び出しの開き括弧）に最初に合う所の引数を並べる。
+func callArgsMatching(absFile string, line int, re *regexp.Regexp) ([]string, bool) {
 	lines, err := search.CachedLines(absFile)
 	if err != nil || line < 1 || line > len(lines) {
 		return nil, false
@@ -269,7 +281,7 @@ func callArgs(absFile string, line int, name string) ([]string, bool) {
 		end = len(lines)
 	}
 	text := stripCommentsKeepQuotes(strings.Join(lines[line-1:end], "\n"))
-	loc := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*\(`).FindStringIndex(text)
+	loc := re.FindStringIndex(text)
 	if loc == nil {
 		return nil, false
 	}

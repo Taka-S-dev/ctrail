@@ -54,6 +54,27 @@ func SignatureImpact(r engine.SigImpactResult) string {
 			b.line("  %s%s  %s args  %s%s", loc(x.File, x.Line), fn, args, x.Text, cond(x.Cond))
 		}
 	}
+	if len(r.Through) > 0 {
+		b.line("calls through the member that holds it (%d; pass the new arguments here too):", len(r.Through))
+		for i, x := range r.Through {
+			if i == maxRows {
+				b.more(i, len(r.Through))
+				break
+			}
+			args := "?"
+			if x.Args >= 0 {
+				args = strconv.Itoa(x.Args)
+			}
+			fn := ""
+			if x.Func != "" {
+				fn = " [" + x.Func + "]"
+			}
+			b.line("  %s%s  .%s  %s args  %s%s", loc(x.File, x.Line), fn, x.Into[strings.LastIndex(x.Into, ".")+1:], args, x.Text, cond(x.Cond))
+		}
+	}
+	if r.ThroughUnsure > 0 {
+		b.line("not counted: %d call(s) through a member of the same name whose receiver type could not be read", r.ThroughUnsure)
+	}
 	section("stored or passed (the place it goes needs the new type too)", r.Stores, func(x engine.SigSite) string {
 		at := ""
 		if x.Func != "" {
@@ -72,7 +93,13 @@ func SignatureImpact(r engine.SigImpactResult) string {
 		}
 		return mark + x.Kind + " " + x.Name + "  " + x.Text
 	})
-	section("macros", r.Macros, func(x engine.SigSite) string { return x.Name + ": " + x.How + "  " + x.Text })
+	section("macros", r.Macros, func(x engine.SigSite) string {
+		uses := ""
+		if x.Uses > 0 {
+			uses = " (" + strconv.Itoa(x.Uses) + " uses of " + x.Name + ")"
+		}
+		return x.Name + ": " + x.How + uses + "  " + x.Text
+	})
 	b.hint(r.Hint)
 	return b.String()
 }

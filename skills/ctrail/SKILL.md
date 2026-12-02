@@ -76,7 +76,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | What values does this enum have? | `enum TYPE` (or `enum MEMBER` for the enum it belongs to) |
 | The log says `state=7`: which constant is that? | `value 7 --prefix TLS_ST_` |
 | What breaks if I change `X`? | `impact X` (`--type T` for a struct member) |
-| I change the parameters of `F`: what must change with it? | `impact F --signature` (prototypes, every call with its argument count, places that store `F`, matching function-pointer types, macros) |
+| I change the parameters of `F`: what must change with it? | `impact F --signature` (prototypes, every call with its argument count, calls through the table member holding `F`, places that store `F`, matching function-pointer types, macros with their use counts) |
 | Is any static function dead? | `unused DIR` (a listed function: no use seen; "may be used" rows can still be used; neither proves deleting is safe) |
 | Is any exported function unused in the whole tree? | `unused --global` (needs gtags; check the "maybe" rows) |
 | What can this patch break? | `impact --diff FILE` (a unified diff; `-` reads stdin; git, svn and diff -u all work) |

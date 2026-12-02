@@ -109,6 +109,7 @@ import (
 //	// want sig-stores F = f:l:how      F を入れる所と使い方
 //	// want sig-pointers F = *m t       同じ型の関数ポインタ（* は F を入れている先）
 //	// want sig-macros F = M            F を呼ぶ・置き換えるマクロ
+//	// want sig-through F = f:l:n       F を入れた表のメンバーを通す呼び出しと、渡している引数の数
 //	// want targets-when NAME [TYPE] = f:if_x;else  行き先と、入れている行の実行の条件と #if
 //	//                                  （条件は ; でつなぎ、空白は _。#if は #X で足す）
 //	// want refs-recv NAME EXPR [read] = f g  受け手の式が EXPR に合う、メンバーの使用のある関数の集合
@@ -1183,18 +1184,18 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			return "none", nil
 		}
 		return r.Hits[0].File, nil
-	case "sig-decls", "sig-calls", "sig-stores", "sig-pointers", "sig-macros":
+	case "sig-decls", "sig-calls", "sig-stores", "sig-pointers", "sig-macros", "sig-through":
 		r, err := e.SignatureImpact(ctx, arg(0), "")
 		if err != nil {
 			return "", err
 		}
 		var xs []string
 		pick := map[string][]SigSite{"sig-decls": r.Decls, "sig-calls": r.Calls,
-			"sig-stores": r.Stores, "sig-pointers": r.Pointers, "sig-macros": r.Macros}[c.query]
+			"sig-stores": r.Stores, "sig-pointers": r.Pointers, "sig-macros": r.Macros, "sig-through": r.Through}[c.query]
 		for _, x := range pick {
 			at := x.File + ":" + strconv.Itoa(x.Line)
 			switch c.query {
-			case "sig-calls":
+			case "sig-calls", "sig-through":
 				at += ":" + strconv.Itoa(x.Args)
 			case "sig-stores":
 				at += ":" + x.How

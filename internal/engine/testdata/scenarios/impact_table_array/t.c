@@ -41,3 +41,5 @@ int blk_write(struct file *f) { return f->f_op->write_it(1); }
 // want impact-tables md_read = smsw:sm_read:members=2:other=2
 // want impact blk_read = blk_fops
 // want impact-tables blk_read = blk_fops:read_it:other=2:nocalls=fops.read_it
+// want sig-through md_read = t.c:20:1
+// want sig-through blk_read =
