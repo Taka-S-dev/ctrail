@@ -211,8 +211,9 @@ Windows and macOS, and different files on Linux.
 ## With an AI agent
 
 As a command: agents with a shell can call `ctrail` directly. [skills/ctrail/SKILL.md](skills/ctrail/SKILL.md)
-tells an agent which command answers which question and how far to trust each answer; copy it
-into your agent's skills folder.
+tells an agent which command answers which question and how far to trust each answer; copy the
+whole `skills/ctrail` folder (`SKILL.md` and the `references/` files it points to) into your
+agent's skills folder.
 
 As an MCP server, for example in Claude Code:
 

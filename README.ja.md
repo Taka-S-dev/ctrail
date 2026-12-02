@@ -208,7 +208,8 @@ logsite、stack、unused、hubs、includes、cycles、states）は、行ごと�
 
 コマンドとして: シェルを使えるエージェントは `ctrail` をそのまま呼べます。
 [skills/ctrail/SKILL.md](skills/ctrail/SKILL.md) に、どの問いにどのコマンドを使うか、
-答えをどこまで信じてよいかを書いてあります。エージェントのスキルのフォルダに写して使います。
+答えをどこまで信じてよいかを書いてあります。`skills/ctrail` のフォルダごと（`SKILL.md` と、
+そこから読む `references/` のファイル）エージェントのスキルのフォルダに写して使います。
 
 MCP サーバーとして（例: Claude Code では）:
 
