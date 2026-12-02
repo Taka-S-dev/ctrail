@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
@@ -26,6 +28,8 @@ type LogsiteOptions struct {
 	Text  string
 	Dir   string
 	Limit int
+	// Group は場所を並べる代わりに、dir、file、func ごとに数える（同じ文を出す所が多いとき）
+	Group string
 }
 
 // LogsiteResult はログの文を出しうるソースの行の一覧（点数の高い順）。
@@ -39,6 +43,23 @@ type LogsiteResult struct {
 	Hint   string   `json:"hint,omitempty"`
 	Files  int      `json:"files,omitempty"` // 読んだファイルの数
 	Stmts  int      `json:"statements,omitempty"`
+	// Group と Groups は --group のとき。Groups は一番の点数の場所が多いまとまりから
+	Group  string     `json:"group,omitempty"`
+	Groups []LogGroup `json:"groups,omitempty"`
+	// TextLevel はログの文の頭に出ていた重さ（"ERROR:" の ERROR）。違う重さで出す所は下げる
+	TextLevel string `json:"text_level,omitempty"`
+}
+
+// LogGroup は --group で数えた 1 つのまとまり（ディレクトリ、ファイル、関数）。
+type LogGroup struct {
+	Key string `json:"key"`
+	// Count はまとまりの中の場所の数、Best はそのうち一番の点数（全体で）の場所の数
+	Count int `json:"count"`
+	Best  int `json:"best"`
+	// File と Line はまとまりの中で一番よい場所
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Func string `json:"func,omitempty"`
 }
 
 // LogHit はログの文を出しうる 1 か所。
@@ -111,6 +132,12 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 	if strings.TrimSpace(o.Text) == "" {
 		return res, errors.New("text is required: paste the log line or error message")
 	}
+	switch o.Group {
+	case "", "dir", "file", "func":
+	default:
+		return res, errors.New("group must be dir, file or func")
+	}
+	res.Group = o.Group
 	dir, err := e.Dir(o.Dir)
 	if err != nil {
 		res.Hint = err.Error()
@@ -166,8 +193,15 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 		return res, nil
 	}
 	nestInside(cands)
+	tl, tlWord := textLevel(text)
+	res.TextLevel = tlWord
 	for i := range cands {
 		cands[i].score += levelBonus(text, cands[i].st.level, cands[i].match.span)
+		// ログの文の頭の重さ（"ERROR:"）と違う重さで出す所（FATAL で終わる道具の pg_fatal、
+		// WARNING の elog）は、その文を出せない。重さの語を合わなかった文字として数える
+		if cl := canonLevel(cands[i].st.level); tl != "" && cl != "" && cl != tl {
+			cands[i].score -= len(tlWord)
+		}
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return betterCand(&cands[i], &cands[j], true) })
 	for _, c := range cands[1:] {
@@ -177,6 +211,10 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 	}
 	if res.Ties > 0 {
 		res.Ties++
+	}
+	if o.Group != "" {
+		e.logGroups(&res, cands, o.Group, limit)
+		return res, nil
 	}
 	if len(cands) > limit {
 		res.More = len(cands) - limit
@@ -201,7 +239,7 @@ func (e *Engine) Logsite(ctx context.Context, o LogsiteOptions) (LogsiteResult, 
 	}
 	switch {
 	case res.Ties > limit:
-		res.Hint = fmt.Sprintf("%d places print the same text equally well; narrow with --dir, or paste the lines logged with it (detail, context) and search those", res.Ties)
+		res.Hint = fmt.Sprintf("%d places print the same text equally well; count them per directory with --group dir (or file, func), narrow with --dir, or paste the lines logged with it (detail, context) and search those", res.Ties)
 	case !res.Hits[0].Full && res.Hits[0].Inside == nil:
 		res.Hint = "no format matched all of its text in order; the best ones are partial (the message may be built in pieces, or come from a different version of the code)"
 	}
@@ -411,10 +449,106 @@ func wordRunPieces(runs []string) []string {
 	return out
 }
 
+// letters は s の文字（英字のほか、かな・漢字など）の数。数字と記号は数えない。
+// 英字だけを数えると、日本語のメッセージは断片にならず、探せない。
+// reTextLevel は貼られたログの文の重さの印（"ERROR:  ..."、"[12345] FATAL: ..."）。
+// 前置き（時刻、プロセス番号）の後ろの、: が続く大文字の語だけを見る。
+var reTextLevel = regexp.MustCompile(`(?:^|[\s\]>])(DEBUG[1-5]?|LOG|INFO|NOTICE|WARNING|WARN|ERROR|ERR|FATAL|PANIC|CRITICAL|CRIT|ALERT|EMERG|EMERGENCY):`)
+
+// textLevel はログの文に出ている重さを、揃えた名前（canonLevel）と書かれた語で返す。
+func textLevel(text string) (canon, word string) {
+	m := reTextLevel.FindStringSubmatch(text)
+	if m == nil {
+		return "", ""
+	}
+	return canonLevel(m[1]), m[1]
+}
+
+// canonLevel は重さの名前を揃える（KERN_ERR、LOG_ERR、err、ERROR は同じ error）。
+// 分からない名前は ""（比べない）。
+func canonLevel(level string) string {
+	w := strings.ToLower(level)
+	w = strings.TrimPrefix(strings.TrimPrefix(w, "kern_"), "log_")
+	switch {
+	case w == "err" || w == "error":
+		return "error"
+	case w == "warn" || w == "warning" || w == "warning_client_only":
+		return "warning"
+	case w == "crit" || w == "critical":
+		return "critical"
+	case w == "emerg" || w == "emergency":
+		return "emergency"
+	case w == "dbg" || strings.HasPrefix(w, "debug"):
+		return "debug"
+	case w == "log" || w == "log_server_only" || w == "commerror":
+		return "log"
+	case w == "info", w == "notice", w == "fatal", w == "panic", w == "alert":
+		return w
+	}
+	return ""
+}
+
+// logGroups は場所を dir、file、func ごとに数えて res.Groups に入れる（limit まで、残りは More）。
+// cands は点数の高い順。まとまりは一番の点数の場所が多い順、同じなら場所の多い順。
+func (e *Engine) logGroups(res *LogsiteResult, cands []logCand, by string, limit int) {
+	groups := map[string]*LogGroup{}
+	var order []string
+	for i := range cands {
+		c := &cands[i]
+		rel := e.Rel(c.file)
+		key := rel
+		switch by {
+		case "dir":
+			key = path.Dir(rel) + "/"
+			if key == "./" {
+				key = "/"
+			}
+		case "func":
+			fn := ""
+			if fr, ok := funcRangeAt(c.file, c.st.line); ok {
+				fn = fr.Name
+			}
+			if fn == "" {
+				key = "(file scope) " + rel
+			} else {
+				key = fn + " (" + rel + ")"
+			}
+		}
+		g, ok := groups[key]
+		if !ok {
+			g = &LogGroup{Key: key, File: rel, Line: c.st.line}
+			if fr, ok := funcRangeAt(c.file, c.st.line); ok {
+				g.Func = fr.Name
+			}
+			groups[key] = g
+			order = append(order, key)
+		}
+		g.Count++
+		if c.score == cands[0].score {
+			g.Best++
+		}
+	}
+	for _, k := range order {
+		res.Groups = append(res.Groups, *groups[k])
+	}
+	sort.SliceStable(res.Groups, func(i, j int) bool {
+		a, b := res.Groups[i], res.Groups[j]
+		if a.Best != b.Best {
+			return a.Best > b.Best
+		}
+		return a.Count > b.Count
+	})
+	if len(res.Groups) > limit {
+		res.More = len(res.Groups) - limit
+		res.Groups = res.Groups[:limit]
+	}
+	res.Stmts = len(cands)
+}
+
 func letters(s string) int {
 	n := 0
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+	for _, r := range s {
+		if unicode.IsLetter(r) {
 			n++
 		}
 	}
@@ -447,7 +581,7 @@ type logCand struct {
 
 var (
 	reLevelWord = regexp.MustCompile(`^(?:DEBUG[1-5]|LOG|LOG_SERVER_ONLY|COMMERROR|INFO|NOTICE|WARNING|WARNING_CLIENT_ONLY|ERROR|FATAL|PANIC|KERN_(?:EMERG|ALERT|CRIT|ERR|WARNING|NOTICE|INFO|DEBUG|CONT|DEFAULT)|LOG_(?:EMERG|ALERT|CRIT|ERR|WARNING|NOTICE|INFO|DEBUG))$`)
-	reLevelName = regexp.MustCompile(`(?:^|_)(emerg|alert|crit|err|error|warn|warning|notice|info|dbg|debug)(?:_ratelimited|_once|_inode|_inode_err|_file)?$`)
+	reLevelName = regexp.MustCompile(`(?:^|_)(emerg|alert|crit|err|error|warn|warning|notice|info|dbg|debug|fatal|panic)(?:_ratelimited|_once|_inode|_inode_err|_file)?$`)
 	reTableKey  = regexp.MustCompile(`^[A-Z][A-Z0-9]*_[A-Z0-9_]+$`)
 	rePRI       = regexp.MustCompile(`^(?:PRI|SCN)([diouxX])`)
 )

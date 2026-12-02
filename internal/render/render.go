@@ -2375,6 +2375,29 @@ func Logsite(r engine.LogsiteResult) string {
 	if r.Format {
 		what = "format"
 	}
+	if len(r.Groups) > 0 {
+		head := fmt.Sprintf("%d place(s) that can print this %s, counted per %s (searched for %s", r.Stmts, what, r.Group, quoted(r.Pieces))
+		if r.More > 0 {
+			head += fmt.Sprintf("; showing %d of %d", len(r.Groups), len(r.Groups)+r.More)
+		}
+		b.line("%s)", head)
+		w := 0
+		for _, g := range r.Groups {
+			w = max(w, len(g.Key))
+		}
+		for _, g := range r.Groups {
+			fn := ""
+			if g.Func != "" && r.Group != "func" {
+				fn = " [" + g.Func + "]"
+			}
+			b.line("  %-*s  %3d  (%d with the best score)  e.g. %s%s", w, g.Key, g.Count, g.Best, loc(g.File, g.Line), fn)
+		}
+		if r.Ties > 1 {
+			b.line("%d place(s) share the best score", r.Ties)
+		}
+		b.hint(r.Hint)
+		return b.String()
+	}
 	if len(r.Hits) == 0 {
 		b.line("no source line prints this %s (searched for %s)", what, quoted(r.Pieces))
 		b.hint(r.Hint)

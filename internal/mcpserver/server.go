@@ -424,9 +424,10 @@ type stackIn struct {
 }
 
 type logsiteIn struct {
-	Text  string `json:"text" jsonschema:"a pasted log line or message (values may stay in), or a printf format"`
-	Dir   string `json:"dir,omitempty"`
-	Limit int    `json:"limit,omitempty"`
+	Text  string `json:"text" jsonschema:"a pasted log line or error message (values and prefixes may stay in), or a printf format string"`
+	Dir   string `json:"dir,omitempty" jsonschema:"only sources under this directory"`
+	Limit int    `json:"limit,omitempty" jsonschema:"most places to show (default 10, max 50)"`
+	Group string `json:"group,omitempty" jsonschema:"dir, file or func: count the places per directory, file or function instead of listing them (when many places print the same text)"`
 	JSONOpt
 }
 
@@ -874,7 +875,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 
 	addTool(s, reg, &mcp.Tool{Name: "logsite", Description: "From a pasted log line or error message (values may stay in) to the source lines printing it, ranked by how much of the format matches. Use it before search for log text."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in logsiteIn) (*mcp.CallToolResult, any, error) {
-			r, err := e.Logsite(ctx, engine.LogsiteOptions{Text: in.Text, Dir: in.Dir, Limit: in.Limit})
+			r, err := e.Logsite(ctx, engine.LogsiteOptions{Text: in.Text, Dir: in.Dir, Limit: in.Limit, Group: in.Group})
 			if err != nil {
 				return nil, nil, err
 			}
