@@ -45,6 +45,10 @@ type CallerNode struct {
 	ArgValue string `json:"arg_value,omitempty"`
 	// ViaMacro は、関数を本体で呼んでいるマクロを呼んでいる行であること。そのマクロの名前
 	ViaMacro string `json:"via_macro,omitempty"`
+	// Pasted は、名前がどこにも書かれておらず、この行のマクロの呼び出しが ## で名前を
+	// 作っていること（`DEF_SCSI_QCMD(f)` の展開が `f##_lck(cmd)` を呼ぶ）。そのマクロの名前。
+	// 呼び出しか定義かは展開を読むまで分からないので、上へは辿らない
+	Pasted string `json:"pasted,omitempty"`
 	// Through は、表のメンバーを通して呼んでいる行（`o->read(...)`）であること。そのメンバー名
 	Through string `json:"through,omitempty"`
 	// Grammar は、Func が関数ではなく yacc / lex の規則のアクションであること（Func は規則の
@@ -632,9 +636,29 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 		}
 		return nil
 	}
+	// ## で名前を作るマクロの検索（呼び出し元が名前で 1 つも無いときに使う）は、木を何度か
+	// 読むので、名前での検索と並べて始めておく。呼び出し元が見つかれば止める
+	// 索引に参照のある名前は、たいてい呼び出し元が見つかるので先には始めない（索引の答えは
+	// 名前での検索が使い回す）
+	pctx, stopPaste := context.WithCancel(ctx)
+	defer stopPaste()
+	var pasted chan []CallerNode
+	if refs, ok := search.GtagsRawRefLines(ctx, name, e.Root); !ok || len(refs) == 0 {
+		pasted = make(chan []CallerNode, 1)
+		go func() { pasted <- e.pastedCallers(pctx, name) }()
+	}
 	top, err := expand(name, defFile, 1)
 	if err != nil {
 		return res, err
+	}
+	if len(top) > 0 {
+		stopPaste()
+	} else if ctx.Err() == nil {
+		if pasted == nil {
+			top = e.pastedCallers(ctx, name)
+		} else {
+			top = <-pasted
+		}
 	}
 	e.noteCallers(ctx, top)
 	if o.Held {

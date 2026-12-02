@@ -32,7 +32,7 @@ func (e *Engine) absentName(ctx context.Context, name string) bool {
 	}()
 	go func() {
 		defer wg.Done()
-		refs, refsOK = search.GtagsUndefinedRefLines(ctx, name, e.Root)
+		refs, refsOK = search.GtagsSymbolLines(ctx, name, e.Root)
 	}()
 	wg.Wait()
 	if defErr != nil || len(defs) > 0 || !refsOK || len(refs) > 0 {

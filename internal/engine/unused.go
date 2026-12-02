@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -165,6 +166,7 @@ func (e *Engine) UnusedWith(ctx context.Context, scope string, global bool) (Unu
 	}
 	e.markPastedNames(ctx, pastes, res.Funcs, true)
 	e.markCompiledOut(ctx, res.Funcs)
+	e.markUsedElsewhere(ctx, res.Funcs)
 	sortUnused(res.Funcs)
 	if res.Truncated {
 		res.Hint = "stopped early (file count or time), so the list is partial; pass a smaller directory"
@@ -632,4 +634,81 @@ func hasZeroCond(conds []string) bool {
 		}
 	}
 	return false
+}
+
+// usedElsewhereMax は、ほかのファイルでの使用を確かめる関数の数の上限（1 回の検索にまとめる）。
+const usedElsewhereMax = 200
+
+// markUsedElsewhere は、使われていないとした関数の名前が、ほかのファイルのコードにも
+// 出てくるか確かめる。static と読んだのが誤り（前の行の ; の無いマクロの呼び出しの
+// static を拾った、など）なら、ほかのファイルから呼ばれている。その名前の関数を自分で
+// 定義しているファイル（同じ名前の別の static）は数えない。名前は全部まとめて 1 回の
+// 検索で確かめる。確かめられなければ何もしない。
+func (e *Engine) markUsedElsewhere(ctx context.Context, fs []UnusedFunc) {
+	at := map[string][]int{} // 名前 → fs の添字
+	var names []string
+	for i, f := range fs {
+		if f.Maybe != "" || f.CompiledOut != "" {
+			continue
+		}
+		if _, ok := at[f.Func]; !ok {
+			if len(names) == usedElsewhereMax {
+				continue
+			}
+			names = append(names, regexp.QuoteMeta(f.Func))
+		}
+		at[f.Func] = append(at[f.Func], i)
+	}
+	if len(names) == 0 {
+		return
+	}
+	ms, err := search.Search(ctx, search.Options{
+		Pattern: `\b(?:` + strings.Join(names, "|") + `)\b`, Dir: e.Root, Regex: true, CaseSensitive: true,
+		FileGlob: sourceGlob, ContextLines: -1,
+	})
+	if err != nil {
+		return
+	}
+	defines := map[string]bool{} // ファイル + 名前 → そのファイルが同じ名前の関数を定義している
+	found := map[int]string{}
+	for _, m := range ms {
+		abs := e.Abs(m.File)
+		rel := e.Rel(abs)
+		for _, id := range reIdentWord.FindAllString(m.Text, -1) {
+			for _, i := range at[id] {
+				if found[i] != "" || sameFile(rel, fs[i].File) {
+					continue
+				}
+				key := strings.ToLower(abs) + "\x00" + id
+				d, seen := defines[key]
+				if !seen {
+					for _, r := range search.CachedFunctionRanges(abs) {
+						if r.Name == id && !r.Table {
+							d = true
+							break
+						}
+					}
+					defines[key] = d
+				}
+				// static のプロトタイプ（取り込むヘッダーの `static int f(void);`）は使用ではない
+				if d || reStaticWord.MatchString(m.Text) && strings.HasSuffix(strings.TrimSpace(m.Text), ";") || !inCodeAt(abs, m.Line, id) {
+					continue
+				}
+				found[i] = rel + ":" + strconv.Itoa(m.Line)
+			}
+		}
+	}
+	for i, where := range found {
+		fs[i].Maybe = "its name is used in another file (" + where + "), so it may not be static"
+	}
+}
+
+// inCodeAt は abs の line 行のコードの部分（コメントと文字列の外）に name が出てくるか。
+func inCodeAt(abs string, line int, name string) bool {
+	lines, err := search.CachedLines(abs)
+	if err != nil || line < 1 || line > len(lines) {
+		return false
+	}
+	code := search.CodeLines(lines[max(0, line-40):line])
+	return wordIndex(code[len(code)-1], name) >= 0
 }

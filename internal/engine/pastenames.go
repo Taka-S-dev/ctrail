@@ -416,6 +416,14 @@ type pasteSite struct {
 // pastedNames は names（候補の関数の名前）のうち、ツリーのマクロが ## で作るもの → 作る所
 // （ファイルと行の順）。
 func (e *Engine) pastedNames(ctx context.Context, ps *pasteScan, names []string) map[string][]pasteSite {
+	return e.pastedNamesWith(ctx, ps, names, false)
+}
+
+// pastedNamesWith は pastedNames。needLit なら、名前の一部を固定の文字として ## でつなぐ型紙を
+// 持つマクロからだけ使われ方を辿る（`a##b` のように引数だけをつなぐ __PASTE は、木の至る所で
+// 使われていて、その全部を読むと数秒かかる）。1 つの名前の呼び出し元を探すときの前置きの
+// 確かめ（名前の断片を ## でつなぐ行があるか）と同じ前提。
+func (e *Engine) pastedNamesWith(ctx context.Context, ps *pasteScan, names []string, needLit bool) map[string][]pasteSite {
 	out := map[string][]pasteSite{}
 	ps.wait()
 	if ps.err != nil || len(names) == 0 {
@@ -428,7 +436,7 @@ func (e *Engine) pastedNames(ctx context.Context, ps *pasteScan, names []string)
 	relevant := func(m *pasteMacro) bool {
 		for _, t := range m.all() {
 			for _, n := range names {
-				if tmplCanMatch(t, n) {
+				if tmplCanMatch(t, n) && (!needLit || tmplHasLitOf(t, n)) {
 					return true
 				}
 			}
@@ -645,6 +653,16 @@ func (e *Engine) pastedNames(ctx context.Context, ps *pasteScan, names []string)
 	return out
 }
 
+// tmplHasLitOf は型紙 t が、name の一部になる固定の文字（2 文字以上）を持つか。
+func tmplHasLitOf(t pasteTmpl, name string) bool {
+	for _, p := range t {
+		if p.kind == 'l' && len(p.text) >= 2 && strings.Contains(name, p.text) {
+			return true
+		}
+	}
+	return false
+}
+
 func tmplHasParam(t pasteTmpl) bool {
 	for _, p := range t {
 		if p.kind == 'p' {
@@ -768,4 +786,64 @@ func (e *Engine) markPastedNames(ctx context.Context, ps *pasteScan, fs []Unused
 	for k, i := range rest {
 		fs[i].Maybe = sub[k].Maybe
 	}
+}
+
+// pastedCallers は、名前で呼んでいる所が無い関数について、マクロが ## で名前を作っている
+// 所（`static DEF_SCSI_QCMD(bfad_im_queuecommand)` の展開が `func_name##_lck(cmd)` を呼ぶ）を
+// 呼び出し元の行として返す。行は、マクロを呼んでいる関数（関数の外なら空）。
+func (e *Engine) pastedCallers(ctx context.Context, name string) []CallerNode {
+	// ツリーの ## を全部読むのは重い（大きなツリーで数秒）。先に、名前の頭か終わりの断片を
+	// ## でつなぐ行があるかだけを 1 回の検索で確かめる
+	var pre, post []string
+	for i := 1; i < len(name); i++ {
+		if name[i] != '_' && name[i-1] != '_' {
+			continue
+		}
+		if p := name[:i]; pastedPart(p) {
+			pre = append(pre, regexp.QuoteMeta(p))
+		}
+		if s := name[i:]; pastedPart(s) {
+			post = append(post, regexp.QuoteMeta(s))
+		}
+	}
+	var alts []string
+	if len(post) > 0 {
+		alts = append(alts, `##\s*(?:`+strings.Join(post, "|")+`)\b`)
+	}
+	if len(pre) > 0 {
+		alts = append(alts, `\b(?:`+strings.Join(pre, "|")+`)\s*##`)
+	}
+	if len(alts) == 0 {
+		return nil
+	}
+	// ## の行の読み込みは、確かめと並べて始めておく（確かめが外れたら止める）
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ps := e.startPasteScan(sctx)
+	ms, err := search.Search(ctx, search.Options{
+		Pattern: strings.Join(alts, "|"), Dir: e.Root, Regex: true, CaseSensitive: true,
+		FileGlob: sourceGlob, ContextLines: -1, MaxResults: 1,
+	})
+	if err != nil || len(ms) == 0 {
+		return nil
+	}
+	got := e.pastedNamesWith(ctx, ps, []string{name}, true)
+	var out []CallerNode
+	for _, s := range got[name] {
+		abs := e.Abs(s.file)
+		lines, err := search.CachedLines(abs)
+		if err != nil || s.line < 1 || s.line > len(lines) {
+			continue
+		}
+		n := CallerNode{File: e.Rel(abs), CallLine: s.line, Indirect: true, Pasted: s.macro,
+			Text: strings.TrimSpace(lines[s.line-1]), Stop: "pasted"}
+		for _, r := range search.CachedFunctionRanges(abs) {
+			// 関数の見出しより前の行（`static DEF_SCSI_QCMD(f)` の次に関数があるとき）は関数の外
+			if r.Start <= s.line && s.line <= r.End && !r.Table && s.line >= signatureNameLine(lines, r) {
+				n.Func, n.Line = r.Name, r.Start
+			}
+		}
+		out = append(out, n)
+	}
+	return out
 }

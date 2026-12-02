@@ -107,6 +107,12 @@ func declHead(lines []string, line int) (string, bool) {
 			found = true // 前処理の行は宣言の一部ではない
 			break
 		}
+		// 空の行の上が、; の無いマクロの呼び出しで終わる行（`static DEF_SCSI_QCMD(f)`）なら、
+		// そこは前の宣言の終わり。その static はこの関数のものではない
+		if strings.TrimSpace(text) == "" && macroCallAbove(lines, i-1) {
+			found = true
+			break
+		}
 		// 行の頭の側で開いたまま終わるコメント（`int x; /* ...` の続きを後ろから読む形）
 		if j := strings.LastIndex(text, "*/"); j >= 0 && !strings.Contains(text[j:], "/*") {
 			if k := strings.LastIndex(text[:j], "/*"); k < 0 {
@@ -882,3 +888,19 @@ func (e *Engine) visibleSites(ctx context.Context, name, defFile string, sites [
 
 // sourceGlob は C/C++ のソースとヘッダー（search.SourceGlob）。
 const sourceGlob = search.SourceGlob
+
+// reMacroCallEnd は行の終わりが大文字の名前のマクロの呼び出しで閉じていること。
+var reMacroCallEnd = regexp.MustCompile(`\b[A-Z_][A-Z0-9_]*\s*\([^()]*\)\s*$`)
+
+// macroCallAbove は line 行（1 始まり）から上へ、空の行を飛ばして最初の行が、; の無い
+// マクロの呼び出しで終わる行（`static DEF_SCSI_QCMD(f)`）か。
+func macroCallAbove(lines []string, line int) bool {
+	for i := line; i >= 1 && i > line-3; i-- {
+		t := strings.TrimSpace(stripLineComments(lines[i-1]))
+		if t == "" {
+			continue
+		}
+		return reMacroCallEnd.MatchString(t)
+	}
+	return false
+}

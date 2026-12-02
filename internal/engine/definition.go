@@ -43,6 +43,9 @@ type Def struct {
 	Moved bool `json:"moved,omitempty"`
 	// Scope は C++ の囲み（ctags の class: / namespace: / struct: の値。`ns::inner`）
 	Scope string `json:"scope,omitempty"`
+	// MadeBy は、この行が関数を書いた行ではなく、名前を引数にしたマクロの呼び出し
+	// （`static DEF_SCSI_QCMD(f)`）で、関数はそのマクロの展開が作ること。マクロの名前
+	MadeBy string `json:"made_by,omitempty"`
 }
 
 // DefResult は1つの名前の解決結果。
@@ -182,6 +185,14 @@ func (e *Engine) Definition(ctx context.Context, word, file, dir string) (DefRes
 			syscallVia = strings.TrimSpace(sc[0].Text)
 		}
 	}
+	// 索引のどちらにも無くても、ソースにはあることがある（; の無いマクロの呼び出しの次の
+	// 関数、マクロの呼び出しが作る関数）。索引の参照に出てくる行だけを読む（textdef.go）
+	textFound := false
+	if len(hits) == 0 && gtagsAnswered && ctx.Err() == nil {
+		if th := inScope(e.textDefs(ctx, word)); len(th) > 0 {
+			hits, raw, eng, textFound = th, th, "text", true
+		}
+	}
 	res.Engine = eng
 
 	// dir を渡したときは、索引の答えもその範囲に絞る
@@ -198,8 +209,11 @@ func (e *Engine) Definition(ctx context.Context, word, file, dir string) (DefRes
 			Near:    inCallerSubtree(abs, currentFile),
 			Scope:   h.Scope,
 		}
-		// rg はファイルをその場で読むので、ずれるのは索引の答えだけ
-		if eng != "rg" {
+		if textFound {
+			d.MadeBy = macroMaking(d.Text, word)
+		}
+		// rg（とソースを読んだ答え）はファイルをその場で読むので、ずれるのは索引の答えだけ
+		if eng != "rg" && eng != "text" {
 			d.Line, d.Healed, d.Moved = healIndexLine(abs, h.Line, h.Text)
 			if (d.Healed || d.Moved) && drifted == "" {
 				drifted = d.File
@@ -229,6 +243,16 @@ func (e *Engine) Definition(ctx context.Context, word, file, dir string) (DefRes
 			syscallVia = syscallVia[:i] + ", ...)"
 		}
 		res.Hint = "'" + word + "' is the system call written as " + syscallVia + "; its name is pasted together by the macro"
+	}
+	if textFound && res.Hint == "" {
+		res.Hint = "the indexes miss '" + word + "' (often a macro call with no ';' just above it); found by reading the source"
+		for _, h := range res.Hits {
+			if h.MadeBy != "" {
+				res.Hint = fmt.Sprintf("'%s' is made by the macro %s at %s:%d; `expand %s:%d` shows the code it makes",
+					word, h.MadeBy, h.File, h.Line, h.File, h.Line)
+				break
+			}
+		}
 	}
 	if len(res.Hits) == 0 && res.Hint == "" {
 		res.Hint = e.definitionEmptyHint(word)
@@ -456,6 +480,10 @@ func (e *Engine) ResolveFunc(ctx context.Context, word string) (Loc, error) {
 	src := funcs
 	if len(src) == 0 {
 		src = r.Hits
+	}
+	// マクロの呼び出しが作る関数には、読める本体が無い（その行を囲む範囲は別の関数）
+	if len(funcs) == 0 && len(src) > 0 && src[0].Kind == kindMacroUse {
+		return Loc{}, errors.New("'" + word + "' has no body in the source: " + r.Hint)
 	}
 	if len(src) == 0 {
 		return Loc{}, &NotFoundError{Word: word, Hint: r.Hint}

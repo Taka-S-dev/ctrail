@@ -631,6 +631,8 @@ func Callers(r engine.CallersResult) string {
 			switch {
 			case n.Define != "":
 				name = "(#define " + n.Define + ")"
+			case n.Pasted != "" && name == "":
+				name = "(macro " + n.Pasted + ")"
 			case name == "":
 				name = "(registration)"
 			}
@@ -645,6 +647,8 @@ func Callers(r engine.CallersResult) string {
 				stop = "  [grammar rule action, not a C function: called by the generated parser, not walked]"
 			case n.Define != "":
 				stop = "  [macro body uses it; not a call or a registration: `callers " + n.Define + "` follows the macro]"
+			case n.Pasted != "":
+				stop = "  [" + n.Pasted + " builds the name with ##; `expand " + n.File + ":" + strconv.Itoa(n.CallLine) + "` shows whether it calls it; not walked]"
 			case n.Teardown != "":
 				stop = "  [passed to " + n.Teardown + ": removes it, not a call path; not walked]"
 			case n.Table && n.Slot != nil:
@@ -1800,6 +1804,8 @@ func Targets(r engine.TargetsResult) string {
 		switch {
 		case t.ParamOf != "":
 			def = "(a parameter of " + t.ParamOf + ": the value comes from its callers)"
+		case t.Def != nil && t.MadeBy != "":
+			def = loc(t.Def.File, t.Def.Line) + " (made by the macro " + t.MadeBy + "; `expand` that line)"
 		case t.Def != nil:
 			def = loc(t.Def.File, t.Def.Line)
 		}

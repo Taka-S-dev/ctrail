@@ -32,6 +32,7 @@ import (
 //	// want path-all FROM TO K = a>b>c a>d>c  --all で返る経路の集合（K 本まで）
 //	// want impact NAME = A B         影響の届く関数（全段）の集合
 //	// want def NAME = file           一番目の定義のファイル
+//	// want def-kind NAME = kind@file:line  一番目の定義の種類と行
 //	// want def-in NAME DIR = file    DIR の中に絞ったときの、一番目の定義のファイル
 //	// want def-at NAME F:L = kind@f:l  その行で見えている定義（引数・ローカルが勝つ）
 //	// want path-conf FROM TO = medium 経路の確かさ（一番弱い段）
@@ -589,6 +590,8 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 				switch {
 				case n.Define != "":
 					name, kind = n.Define, "define"
+				case n.Pasted != "":
+					kind = "pasted"
 				case n.Grammar:
 					kind = "grammar"
 				case n.Teardown != "":
@@ -1203,6 +1206,15 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			names = append(names, h.Name)
 		}
 		return setString(names), nil
+	case "def-kind":
+		r, err := e.Definition(ctx, arg(0), "", "")
+		if err != nil {
+			return "", err
+		}
+		if len(r.Hits) == 0 {
+			return "none", nil
+		}
+		return r.Hits[0].Kind + "@" + r.Hits[0].File + ":" + strconv.Itoa(r.Hits[0].Line), nil
 	case "def":
 		r, err := e.Definition(ctx, arg(0), "", "")
 		if err != nil {

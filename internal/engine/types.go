@@ -480,6 +480,9 @@ type Target struct {
 	Places int `json:"places"`
 	// Struct はそこで入れている先の型。空なら型を辿れなかった
 	Struct string `json:"struct,omitempty"`
+	// MadeBy は、関数がマクロの呼び出しで作られていて、Def がその呼び出しの行であること。
+	// マクロの名前
+	MadeBy string `json:"made_by,omitempty"`
 }
 
 type TargetsResult struct {
@@ -649,8 +652,9 @@ func (e *Engine) Targets(ctx context.Context, o TargetsOptions) (TargetsResult, 
 			}
 			if d, err := e.Definition(ctx, t.Func, near, ""); err == nil {
 				for _, h := range d.Hits {
-					if h.Kind == "func" {
+					if h.Kind == "func" || h.Kind == kindMacroUse {
 						t.Def = &Loc{File: h.File, Line: h.Line}
+						t.MadeBy = h.MadeBy
 						break
 					}
 				}

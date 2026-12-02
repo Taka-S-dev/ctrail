@@ -1050,9 +1050,10 @@ func GtagsRawRefLines(ctx context.Context, word, dir string) (hits []DefHit, ok 
 	return hits, true
 }
 
-// GtagsUndefinedRefLines は、定義の無い名前 word を参照している行（gtags の GSYMS、`global -xs`）
-// を返す。索引が無いか引けなければ ok = false。
-func GtagsUndefinedRefLines(ctx context.Context, word, dir string) (hits []DefHit, ok bool) {
+// GtagsSymbolLines は、索引に定義の無い名前として word が出てくる行（global -s）を返す。
+// 定義のある名前の参照（-r）は引かない（定義を探して空振りした名前に使う）。索引が無いか
+// 引けなければ ok = false。
+func GtagsSymbolLines(ctx context.Context, word, dir string) (hits []DefHit, ok bool) {
 	if !GtagsAvailable(dir) {
 		return nil, false
 	}
