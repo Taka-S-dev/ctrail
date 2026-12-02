@@ -90,11 +90,11 @@ func (e *Engine) Search(ctx context.Context, o SearchOptions) (SearchResult, err
 		WordRegexp:    o.Word,
 		Regex:         o.Regex,
 		FileGlob:      o.Glob,
-		ContextLines:  ctxLines,
+		ContextLines:  rgContext(ctxLines),
 		MaxResults:    maxFetch,
 		Encoding:      o.Encoding,
 	}
-	matches, err := search.Search(ctx, opts)
+	matches, err := sortedSearch(ctx, opts)
 	if err != nil {
 		return res, err
 	}
@@ -143,6 +143,53 @@ func (e *Engine) Search(ctx context.Context, o SearchOptions) (SearchResult, err
 		}
 	}
 	return res, nil
+}
+
+// searchSortCap は、当たりを全部集めてから並べる上限。これより多ければ rg にパスの順で
+// 読ませて、要る件数で止める（rg は 1 本のスレッドで読むが、前から要る分だけなので速い。
+// 多い当たりを全部集めて並べるほうが、JSON を読むぶん遅い）。
+const searchSortCap = 2000
+
+// sortedSearch は当たりをパスと行の順で返す。rg は複数のスレッドで読むので、そのままの
+// 順では --offset のページが呼ぶたびに変わり、当たりが抜けたり重なったりする。
+func sortedSearch(ctx context.Context, opts search.Options) ([]model.Match, error) {
+	want := opts.MaxResults
+	if want == 0 {
+		// 全部を頼まれた。集めてから並べる
+		ms, err := search.Search(ctx, opts)
+		search.SortMatches(ms)
+		return ms, err
+	}
+	all := opts
+	all.MaxResults = max(searchSortCap+1, want)
+	ms, err := search.Search(ctx, all)
+	if err != nil {
+		return nil, err
+	}
+	if len(ms) < all.MaxResults {
+		// 全部を集めた
+		search.SortMatches(ms)
+		if len(ms) > want {
+			ms = ms[:want]
+		}
+		return ms, nil
+	}
+	sorted := opts
+	sorted.SortPath = true
+	ms, err = search.Search(ctx, sorted)
+	if err != nil {
+		return nil, err
+	}
+	search.SortMatches(ms)
+	return ms, nil
+}
+
+// rgContext は前後の行数を search.Options の約束に直す（0 は rg の既定の 6 行になるので -1）。
+func rgContext(n int) int {
+	if n <= 0 {
+		return -1
+	}
+	return n
 }
 
 func ifdefLabel(f model.IfdefFrame) string {

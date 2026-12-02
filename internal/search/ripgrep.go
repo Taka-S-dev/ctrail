@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,9 @@ type Options struct {
 	Encoding      string // "" = auto (UTF-8), "sjis", "euc-jp" など
 	NoIgnore      bool   // --no-ignore: .gitignore / .ignore 等を無視して全ファイルを検索
 	MaxThreads    int    // --threads: 0 = rg 既定（全コア）。暗黙のフォールバック検索で PC を占有しないための上限
+	// SortPath はファイルをパスの順に読む（rg --sort path）。rg は 1 本のスレッドで読むので
+	// 遅くなるが、MaxResults で切った当たりが毎回同じになる
+	SortPath bool
 }
 
 // ErrStop は SearchStream の callback が「もう要らない」と止めるときに返す。
@@ -164,6 +168,9 @@ func buildArgs(opts Options) []string {
 	if opts.MaxThreads > 0 {
 		args = append(args, "--threads", strconv.Itoa(opts.MaxThreads))
 	}
+	if opts.SortPath {
+		args = append(args, "--sort", "path")
+	}
 	// ctags / gtags の索引ファイルは既定で検索から除外する。tags は巨大な
 	// プレーンテキストで、シンボル名でも定義パターン断片でも大量にマッチして
 	// ノイズになる (スキャン自体も遅い)。
@@ -201,6 +208,34 @@ func buildArgs(opts Options) []string {
 		args = append(args, opts.Dir)
 	}
 	return args
+}
+
+// SortMatches は当たりをパス、行、桁の順に並べる。rg は複数のスレッドで読むので、
+// 当たりの順は呼ぶたびに変わる。パスは区切りごとに比べる（rg --sort path と同じ順）。
+func SortMatches(ms []model.Match) {
+	sort.SliceStable(ms, func(i, j int) bool {
+		a, b := ms[i], ms[j]
+		if a.File != b.File {
+			return PathLess(a.File, b.File)
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.Col < b.Col
+	})
+}
+
+// PathLess はパスを区切り（/ と \）ごとに比べる。"a/b.c" は "a.c" より前（ディレクトリの
+// 中身は、そのディレクトリの名前の位置に並ぶ）。
+func PathLess(a, b string) bool {
+	sep := func(r rune) bool { return r == '/' || r == '\\' }
+	pa, pb := strings.FieldsFunc(a, sep), strings.FieldsFunc(b, sep)
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		if pa[i] != pb[i] {
+			return pa[i] < pb[i]
+		}
+	}
+	return len(pa) < len(pb)
 }
 
 // splitGlobs はスペース / カンマ区切りの glob 指定を個別の glob に分割する。

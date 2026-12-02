@@ -64,7 +64,7 @@ func (e *Engine) SearchGroups(ctx context.Context, o SearchOptions, by string, l
 		res.Hint = err.Error()
 		return res, nil
 	}
-	matches, err := search.Search(ctx, search.Options{
+	matches, err := sortedSearch(ctx, search.Options{
 		Pattern:       o.Pattern,
 		Dir:           dir,
 		CaseSensitive: o.Case || hasUpper(o.Pattern, o.Regex),
@@ -72,6 +72,7 @@ func (e *Engine) SearchGroups(ctx context.Context, o SearchOptions, by string, l
 		Regex:         o.Regex,
 		FileGlob:      o.Glob,
 		MaxResults:    searchGroupHitMax + 1,
+		ContextLines:  -1,
 		Encoding:      o.Encoding,
 	})
 	if err != nil {
