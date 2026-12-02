@@ -27,10 +27,41 @@ import (
 // 同じ語幹に合う（"*_new:*_free" は BIO_new と BIO_free）。--pair で足せる。
 var DefaultPairs = []string{
 	"malloc|calloc|realloc|strdup|strndup:free",
-	"kmalloc|kzalloc|kcalloc|kmalloc_array|kstrdup|kmemdup|kvmalloc|kvzalloc|vmalloc|vzalloc:kfree|kvfree|vfree",
-	"palloc|palloc0|palloc_extended|pstrdup|pnstrdup:pfree",
+	"kmalloc|kzalloc|kcalloc|kmalloc_array|kmalloc_obj|kzalloc_obj|kmalloc_objs|kzalloc_objs|kstrdup|kmemdup|kvmalloc|kvzalloc|vmalloc|vzalloc:kfree|kvfree|vfree",
+	"kmem_cache_alloc|kmem_cache_zalloc:kmem_cache_free",
+	"__get_free_page|__get_free_pages|get_zeroed_page:free_page|free_pages",
+	"alloc_page|alloc_pages:__free_page|__free_pages|put_page",
+	"alloc_skb|__alloc_skb|netdev_alloc_skb|dev_alloc_skb:kfree_skb|consume_skb|dev_kfree_skb|dev_kfree_skb_any",
+	"ioremap:iounmap",
+	"request_irq|request_threaded_irq:free_irq",
+	"dma_alloc_coherent:dma_free_coherent",
+	"palloc|palloc0|palloc_extended|pstrdup|pnstrdup|psprintf|MemoryContextAlloc|MemoryContextAllocZero:pfree",
+	"pg_malloc|pg_malloc0|pg_strdup:pg_free|free",
+	"AllocateFile:FreeFile",
+	"AllocateDir:FreeDir",
+	"OpenTransientFile|OpenTransientFilePerm:CloseTransientFile",
+	"OpenPipeStream:ClosePipeStream",
+	"PathNameOpenFile|PathNameOpenFilePerm|OpenTemporaryFile:FileClose",
+	"table_open|try_table_open|relation_open|try_relation_open:table_close|relation_close",
+	"index_open:index_close",
+	"systable_beginscan:systable_endscan",
+	"table_beginscan|table_beginscan_catalog|heap_beginscan:table_endscan|heap_endscan",
+	"index_beginscan:index_endscan",
+	"SPI_connect:SPI_finish",
+	"AllocSetContextCreate|AllocSetContextCreateInternal|GenerationContextCreate|SlabContextCreate:MemoryContextDelete",
+	"hash_create:hash_destroy",
+	"CreateExecutorState:FreeExecutorState",
+	"ReadBuffer|ReadBufferExtended:ReleaseBuffer|UnlockReleaseBuffer",
 	"OPENSSL_malloc|OPENSSL_zalloc|OPENSSL_strdup:OPENSSL_free|OPENSSL_clear_free",
 	"*_new:*_free",
+	"*_alloc:*_free",
+	"alloc_*:free_*",
+	"*_create:*_destroy",
+	"*_register:*_unregister",
+	"register_*:unregister_*",
+	"Allocate*:Free*",
+	"Open*:Close*",
+	"*_open:*_close",
 	"*_get:*_put",
 	"get_*:put_*",
 	"open|openat:close",
@@ -76,6 +107,9 @@ type ExitLabel struct {
 	More      int        `json:"more,omitempty"`
 	// FallsTo は、終わりまで来ると落ちて続く次のラベル
 	FallsTo string `json:"falls_to,omitempty"`
+	// Comment はラベルのすぐ上のコメント（「ここでは解放しない」のような後始末の決まりが
+	// 書かれていることが多い）
+	Comment string `json:"comment,omitempty"`
 }
 
 // LineText は行とその文。
@@ -91,6 +125,11 @@ type Acquire struct {
 	Var     string   `json:"var,omitempty"` // 入れた先（p = malloc）か、1 つ目の引数（mutex_lock(&m)）
 	Release []string `json:"release"`
 	When    []string `json:"when,omitempty"`
+	// KeptIn は、確保したものを関数の外から来た物（引数、グローバル、ここで確保していない物）の
+	// メンバーに入れたこと。その物が持ち主なので、入れた後に抜ける道には印を付けない
+	KeptIn string `json:"kept_in,omitempty"`
+	// assigned は、確保したものを = で受けたこと（文の頭の呼び出しの 1 つ目の引数ではない）
+	assigned bool
 }
 
 // Leak は確保の後に、対の解放を通らずに抜けるように見える道。
@@ -326,6 +365,7 @@ func (e *Engine) Exits(ctx context.Context, o ExitsOptions) (ExitsResult, error)
 	for k := range labels {
 		lb := &labels[k]
 		lb.FromAbove = !lastStmtExits(labelTok[k])
+		lb.Comment = commentAbove(lines, lb.Line)
 		to := closeLine - 1
 		if k+1 < len(labels) {
 			to = labels[k+1].Line - 1
@@ -411,11 +451,11 @@ func (e *Engine) Exits(ctx context.Context, o ExitsOptions) (ExitsResult, error)
 					break // この関数では対の解放を呼んでいない。名前が合っただけの取り出し
 				}
 			}
-			v, ok := acquireVar(body, c.i, c.arg, isStart)
+			v, assigned, ok := acquireVar(body, c.i, c.arg, isStart)
 			if !ok {
 				break
 			}
-			acqs = append(acqs, Acquire{Line: c.line, Call: c.name, Var: v, Release: rn, When: g.atWord(abs, c.line, c.name)})
+			acqs = append(acqs, Acquire{Line: c.line, Call: c.name, Var: v, Release: rn, When: g.atWord(abs, c.line, c.name), assigned: assigned})
 			for _, n := range rn {
 				relNames[n] = true
 			}
@@ -427,7 +467,6 @@ func (e *Engine) Exits(ctx context.Context, o ExitsOptions) (ExitsResult, error)
 			rels = append(rels, rel{line: c.line, name: c.name, arg: c.arg, when: g.atWord(abs, c.line, c.name)})
 		}
 	}
-	res.Acquires = acqs
 	// cleanup は goto の行き先から、落ちて続く先と、後始末の中の goto の先も含めた行の範囲。
 	// 後始末の中の `if (err) goto free_q;` も辿る（解放を見落として印を付けすぎないよう、
 	// 通るかもしれない後始末は通ったとみなす）
@@ -459,14 +498,93 @@ func (e *Engine) Exits(ctx context.Context, o ExitsOptions) (ExitsResult, error)
 		}
 		return out
 	}
+	// 確保したものをメンバーに入れた先の物（`rel->rd_rel = relform`、`p->buf = malloc(n)` の
+	// rel と p）。ここで確保した物なら、その物を放す道で一緒に放れるとみなし、外から来た物
+	// （引数、グローバル、配列の要素）なら持ち主はその物なので、入れた後には印を付けない。
+	// 入れ方（確保をそのまま入れるか、変数に受けてから入れるか）で答えを変えない
+	acqOf := map[string]Acquire{}
+	for _, a := range acqs {
+		if a.Var != "" && a.assigned && !memberPath(a.Var) {
+			acqOf[a.Var] = a
+		}
+	}
+	type holder struct {
+		root string
+		path string // 入れた先のメンバー（`rel->rd_rel`）
+		line int    // 入れた行（直接の確保なら確保の行）
+	}
+	holderOf := func(a Acquire) (holder, bool) {
+		if !a.assigned {
+			return holder{}, false
+		}
+		if memberPath(a.Var) {
+			return holder{root: pathRoot(a.Var), path: a.Var, line: a.Line}, true
+		}
+		for _, s := range assigns {
+			if s.rhs == a.Var && s.line > a.Line && memberPath(s.lhs) {
+				return holder{root: pathRoot(s.lhs), path: s.lhs, line: s.line}, true
+			}
+		}
+		return holder{}, false
+	}
+	managed := map[int]bool{} // 外の物に入れたが、この関数が後始末で放す確保（acqs の番号）
+	for i := range acqs {
+		if h, ok := holderOf(acqs[i]); ok {
+			// この関数がどこかでそのメンバーを放しているなら、持ち主はこの関数（後始末で
+			// 放す決まり）なので、外の物に預けたとはみなさない
+			freesIt := false
+			for _, r := range rels {
+				if (r.arg == h.path || r.arg == acqs[i].Var) && (containsStr(acqs[i].Release, r.name) || reDisposer.MatchString(r.name)) {
+					freesIt = true
+				}
+			}
+			if _, local := acqOf[h.root]; !local {
+				if freesIt {
+					managed[i] = true
+				} else {
+					acqs[i].KeptIn = h.root
+				}
+			}
+		}
+	}
+	res.Acquires = acqs
+	// releasedOn は v（確保したもの、その持ち主）が、after の後から抜ける所 x までの道か
+	// 後始末で放されるか、別の変数へ渡されるか。names は対の解放の名前
+	releasedOn := func(v string, names []string, after int, x ExitStmt, cl [][2]int) bool {
+		for _, r := range rels {
+			// 表の解放のほか、確保したものをそのまま渡す後始末の関数（SSL_SESSION_free(dest)、
+			// iput(inode)）も解放とみなす。型ごとの解放は表に書ききれない
+			byName := containsStr(names, r.name)
+			if !byName && (v == "" || !reDisposer.MatchString(r.name)) || v != "" && r.arg != v {
+				continue
+			}
+			if r.line > after && r.line < x.Line && onPath(r.when, x.When, v) || inRanges(cl, r.line) {
+				return true
+			}
+		}
+		for _, s := range assigns {
+			if v != "" && s.rhs == v && !memberPath(s.lhs) && s.line > after && (s.line < x.Line || inRanges(cl, s.line)) {
+				return true // 別の変数に渡した（持ち主が移る）
+			}
+		}
+		return false
+	}
 	for _, x := range exits {
 		var cl [][2]int
 		if x.Kind == "goto" {
 			cl = cleanup(x.Label)
 		}
-		for _, a := range acqs {
-			if a.Line >= x.Line || !subset(a.When, x.When) {
+		for ai, a := range acqs {
+			if a.Line >= x.Line || !whenPrefix(a.When, x.When) {
 				continue
+			}
+			h, held := holderOf(a)
+			stored := held && (h.line < x.Line || inRanges(cl, h.line))
+			if a.KeptIn != "" && stored {
+				continue // 外から来た物のメンバーに入れた後
+			}
+			if managed[ai] && stored && x.Kind == "return" && !reErrorReturn.MatchString(x.Text) {
+				continue // 外の物に預けて成功で返す（失敗の道でだけ放す決まり）
 			}
 			if x.Kind == "return" && a.Var != "" && wordIndex(x.Text, a.Var) >= 0 {
 				continue // 確保したものを返す
@@ -474,23 +592,12 @@ func (e *Engine) Exits(ctx context.Context, o ExitsOptions) (ExitsResult, error)
 			if failCheck(a, x.When) {
 				continue // 確保に失敗したときの道
 			}
-			released := false
-			for _, r := range rels {
-				// 表の解放のほか、確保したものをそのまま渡す後始末の関数（SSL_SESSION_free(dest)、
-				// iput(inode)）も解放とみなす。型ごとの解放は表に書ききれない
-				byName := containsStr(a.Release, r.name)
-				if !byName && (a.Var == "" || !reDisposer.MatchString(r.name)) || a.Var != "" && r.arg != a.Var {
-					continue
-				}
-				if r.line > a.Line && r.line < x.Line && onPath(r.when, x.When, a.Var) || inRanges(cl, r.line) {
-					released = true
-					break
-				}
-			}
-			for _, s := range assigns {
-				if a.Var != "" && s.rhs == a.Var && s.line > a.Line && (s.line < x.Line || inRanges(cl, s.line)) {
-					released = true // 別の所に渡した（持ち主が移る）
-				}
+			released := releasedOn(a.Var, a.Release, a.Line, x, cl)
+			if !released && stored {
+				// ここで確保した物のメンバーに入れた: その物を放すか返せば一緒に放れる
+				owner := acqOf[h.root]
+				released = releasedOn(h.root, owner.Release, owner.Line, x, cl) ||
+					x.Kind == "return" && wordIndex(x.Text, h.root) >= 0
 			}
 			if !released {
 				res.Leaks = append(res.Leaks, Leak{Exit: x.Line, Kind: x.Kind, Label: x.Label, Acquire: a.Line, Call: a.Call, Var: a.Var, Release: strings.Join(a.Release, "|")})
@@ -551,7 +658,7 @@ done:
 
 // acquireVar は確保の呼び出しで手に入れたものの名前。p = malloc(n) なら p、文の頭の
 // 呼び出し（mutex_lock(&m)）なら 1 つ目の引数。引数の中や return の式の中の確保は数えない。
-func acquireVar(body []search.CTok, i int, arg string, isStart func(int) bool) (string, bool) {
+func acquireVar(body []search.CTok, i int, arg string, isStart func(int) bool) (v string, assigned, ok bool) {
 	k := i - 1
 	// (char *) malloc(n) の型の変換
 	if k >= 0 && isPunct(body[k], ")") {
@@ -570,13 +677,13 @@ func acquireVar(body []search.CTok, i int, arg string, isStart func(int) bool) (
 	}
 	if k >= 1 && isPunct(body[k], "=") && !strings.ContainsAny(body[k-1].Text, "=!<>") {
 		if v := lhsExpr(body, k); v != "" {
-			return v, true
+			return v, true, true
 		}
 	}
 	if isStart(i) {
-		return arg, true
+		return arg, false, true
 	}
-	return "", false
+	return "", false, false
 }
 
 // normArg は引数の式を比べる形にする（空白と頭の &、包む括弧を落とす）。
@@ -607,13 +714,33 @@ func stmtSource(lines []string, from, to int, word string) string {
 	return clipText(s, 120)
 }
 
-func subset(a, b []string) bool {
-	for _, x := range a {
-		if !containsStr(b, x) {
+// reErrorReturn は失敗を返すように見える return（`return -ENOMEM;`、`return NULL;`、
+// `return false;`、`return ERR_PTR(err);`、`return err;`）。
+var reErrorReturn = regexp.MustCompile(`^return\s*\(?\s*(?:-\s*\w|NULL\b|false\b|ERR_PTR\b|err\w*\b|error\b|rc\b|status\b)`)
+
+// whenPrefix は確保の行の条件 a が、抜ける所の条件 b の頭と同じ並びか。条件は外から内への
+// 順なので、確保の後で閉じた if の中の確保は、後の別の if に同じ文字の条件があっても合わない。
+func whenPrefix(a, b []string) bool {
+	if len(a) > len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}
 	return true
+}
+
+// memberPath は v がメンバーの並びか配列の要素（`rel->rd_rel`、`s.buf`、`rels[i]`）か。
+func memberPath(v string) bool { return strings.ContainsAny(v, ".[") || strings.Contains(v, "->") }
+
+// pathRoot はメンバーの並びの頭の名前（`rel->rd_rel` の rel）。
+func pathRoot(v string) string {
+	if i := strings.IndexAny(v, ".[-"); i > 0 {
+		return v[:i]
+	}
+	return v
 }
 
 func containsStr(xs []string, s string) bool {
@@ -644,11 +771,22 @@ func failCheck(a Acquire, when []string) bool {
 		if containsStr(a.When, w) || !strings.HasPrefix(w, "if ") {
 			continue
 		}
-		if mentions(w, a.Var) {
+		if testsFailure(strings.TrimPrefix(w, "if "), a.Var) {
 			return true
 		}
 	}
 	return false
+}
+
+// testsFailure は条件 cond が、確保したもの v の失敗を調べているか（`!v`、`v == NULL`、
+// `IS_ERR(v)`、`v < 0`）。`fread(v, ...) != n` のように v を使うだけの条件は失敗の道ではない。
+func testsFailure(cond, v string) bool {
+	q := regexp.QuoteMeta(v)
+	re := regexp.MustCompile(`(?:^|[^\w>.])!\s*\(*\s*` + q + `\s*\)*\s*(?:$|[^\w.\[-])|` +
+		`(?:^|[^\w>.])` + q + `\s*(?:==\s*(?:NULL|0|nullptr)\b|<\s*0|==\s*-1)|` +
+		`\b(?:NULL|0)\s*==\s*` + q + `(?:$|[^\w.\[-])|` +
+		`\b(?:IS_ERR|IS_ERR_OR_NULL|PTR_ERR_OR_ZERO|unlikely)\s*\(\s*!?\s*` + q + `\s*\)`)
+	return re.MatchString(cond)
 }
 
 // onPath は解放の行が、抜ける所までの道の上にあるか。解放の行の条件のうち、抜ける所に
@@ -672,3 +810,44 @@ func mentions(cond, v string) bool {
 
 // reDisposer は名前から後始末と分かる関数（free、_put、_release、_destroy、close、unref で終わる）。
 var reDisposer = regexp.MustCompile(`(?i)(?:free|put|release|destroy|close|unref)$`)
+
+// commentAbove は line 行のすぐ上（空行は飛ばす）のコメントを 1 行にして返す。無ければ空。
+func commentAbove(lines []string, line int) string {
+	i := line - 2
+	for i >= 0 && strings.TrimSpace(lines[i]) == "" {
+		i--
+	}
+	if i < 0 {
+		return ""
+	}
+	var parts []string
+	t := strings.TrimSpace(lines[i])
+	switch {
+	case strings.HasSuffix(t, "*/"):
+		for ; i >= 0 && line-2-i < 20; i-- {
+			parts = append([]string{lines[i]}, parts...)
+			if strings.Contains(lines[i], "/*") {
+				break
+			}
+		}
+		if i < 0 || !strings.Contains(lines[i], "/*") {
+			return ""
+		}
+	case strings.HasPrefix(t, "//"):
+		for ; i >= 0 && strings.HasPrefix(strings.TrimSpace(lines[i]), "//"); i-- {
+			parts = append([]string{lines[i]}, parts...)
+		}
+	default:
+		return ""
+	}
+	var words []string
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		p = strings.TrimPrefix(p, "//")
+		p = strings.TrimPrefix(p, "/*")
+		p = strings.TrimSuffix(p, "*/")
+		p = strings.TrimLeft(strings.TrimSpace(p), "*")
+		words = append(words, strings.Fields(p)...)
+	}
+	return clipText(strings.Join(words, " "), 200)
+}

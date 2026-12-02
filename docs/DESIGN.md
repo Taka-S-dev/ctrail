@@ -1139,8 +1139,24 @@ Kconfig の `select`・`depends on` は読まない（`.config` に書かれた�
   malloc / free、kmalloc / kfree、palloc / pfree、`X_new` / `X_free`、get / put、open / close
   とロックの組。`*` は両側で同じ語幹に合う（`*_new:*_free` は `BIO_new` と `BIO_free`）。
   `--pair ACQ:REL`（MCP の `pairs`）で足せる
-- 印を付けない道: 確保の失敗を調べる道（`if (!p) return`）、確保したものを返す道
-  （`return p`）、ほかへ渡す道、`*free`・`*put`・`*release`・`*destroy`・`*close` に渡す道
+- 印を付けない道: 確保の失敗を調べる道（`if (!p) return`、`p == NULL`、`IS_ERR(p)`、`p < 0`。
+  `fread(p, ...) != n` のように使うだけの条件は失敗の道ではない）、確保したものを返す道
+  （`return p`）、ほかの変数へ渡す道、`*free`・`*put`・`*release`・`*destroy`・`*close` に渡す道
+- 確保の行の条件が、抜ける所の条件の頭と同じ並びのときだけ比べる（条件は外から内の順。
+  閉じた if の中の確保を、後の別の if に同じ文字の条件があるからと数えない）
+- メンバーに入れた確保（`rel->x = palloc(n)` と、`p = palloc(n); ... rel->x = p;` を同じに
+  扱う）: 入れた先の物がここで確保した物なら、その物を放す・返す道で一緒に放れるとみなす。
+  外から来た物（引数、グローバル、配列の要素）なら、入れた後は印を付けない。ただし、この
+  関数が後始末でそのメンバーを放しているなら、失敗に見える return（`-E...`、`NULL`、`false`、
+  `err`）と goto にだけ印を付ける
+- 既定の組に postgres（`AllocateFile`/`FreeFile`、`AllocateDir`/`FreeDir`、
+  `OpenTransientFile`/`CloseTransientFile`、`table_open`/`table_close`、`SPI_connect`/`SPI_finish`
+  など）とカーネル（`kmem_cache_alloc`、`alloc_skb`、`request_irq`、`ioremap` など）の組、名前の
+  形の `Allocate*:Free*`、`Open*:Close*`、`*_alloc:*_free`、`*_create:*_destroy`、
+  `*_register:*_unregister` を持つ（形の組は、対の解放をその関数が呼んでいるときだけ使う）
+- 出力: 同じ確保の同じ行き先への印は 1 行にまとめる。ラベルのすぐ上のコメントを出す。
+  行の `[when]` は、上の行と頭の 3 つ以上が同じなら `<as 行>` と足した条件だけを書く。
+  確保があって印が無ければ「none seen」、組の表の確保が無ければそう言う
 
 見えないもの: コンパイルしないので推測（文の行の順と、実行の条件の文字列だけで見ている）。
 後ろへ飛ぶ道は見落とすことがある。上のほかの形で持ち主が変わるのは見えない。

@@ -27,10 +27,10 @@ func TestExitsVerdictFirstAndConditionsFactored(t *testing.T) {
 	if verdict < 0 || first < 0 || verdict > first {
 		t.Errorf("want the verdict before the exit list:\n%s", out)
 	}
-	if !strings.Contains(out, "10,20 goto fail: after palloc p at 5, no pfree") {
+	if !strings.Contains(out, "10,20 (2 exits) goto fail: after palloc p at 5, no pfree") {
 		t.Errorf("want the leaks of one acquire on one line:\n%s", out)
 	}
-	if strings.Count(out, "fp == NULL") != 1 || !strings.Contains(out, "[when (first 4 as at 10); !(a); if b]") {
+	if strings.Count(out, "fp == NULL") != 1 || !strings.Contains(out, "[when <first 4 of 10>; !(a); if b]") {
 		t.Errorf("want the shared conditions written once:\n%s", out)
 	}
 }

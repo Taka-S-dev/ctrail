@@ -87,26 +87,31 @@ func when(w []string) string {
 	return "  [when " + strings.Join(w, "; ") + "]"
 }
 
-// whenAfter は行の条件 w を、すぐ上の行（prevLine の行、条件 prev）と頭が同じ分を省いて
-// 書く: "[when (first 9 as at 6260); if len > 0]"。goto の多い関数では、同じ長い条件が
-// 行ごとに繰り返され、答えの大半になる。省くのは 2 つ以上同じで、短くなるときだけ。
-func whenAfter(w, prev []string, prevLine int) string {
+// whenPrev は、並んだ行の [when] で、前の行と同じ頭の条件を繰り返さないための覚え。
+// 前の行の条件をそのまま頭に持つ行は `[when <as 6216>; 足した条件]` と書く（3 つ以上
+// 同じときだけ。短い並びはそのまま）。
+type whenPrev struct {
+	line int
+	w    []string
+}
+
+func (p *whenPrev) next(line int, w []string) string {
 	k := 0
-	for k < len(w) && k < len(prev) && w[k] == prev[k] {
+	for k < len(w) && k < len(p.w) && w[k] == p.w[k] {
 		k++
 	}
-	if k < 2 || prevLine == 0 {
-		return when(w)
+	out := when(w)
+	if k >= 3 {
+		head := "<as " + strconv.Itoa(p.line) + ">"
+		if k < len(p.w) {
+			head = "<first " + strconv.Itoa(k) + " of " + strconv.Itoa(p.line) + ">"
+		}
+		out = "  [when " + strings.Join(append([]string{head}, w[k:]...), "; ") + "]"
 	}
-	ref := fmt.Sprintf("(first %d as at %d)", k, prevLine)
-	if k == len(w) && k == len(prev) {
-		ref = fmt.Sprintf("(same as at %d)", prevLine)
+	if len(w) > 0 {
+		p.line, p.w = line, w
 	}
-	short := "  [when " + strings.Join(append([]string{ref}, w[k:]...), "; ") + "]"
-	if full := when(w); len(full) <= len(short) {
-		return full
-	}
-	return short
+	return out
 }
 
 // held は呼び出しの行で持っているロック（? は一部の道でだけ）。
@@ -2831,35 +2836,46 @@ func Exits(r engine.ExitsResult) string {
 	// 答えの要（解放せずに出るかもしれない道）を先に書く。一覧の後に置くと --max-chars で切れる
 	if len(r.Acquires) > 0 {
 		if len(r.Leaks) == 0 {
-			b.line("no path seen leaving without the matching release")
+			b.line("paths that skip a release: none seen")
 		} else {
-			b.line("paths that may leave without the release (heuristic):")
-			// 同じ取得・同じ出口の種類の行は 1 行にまとめる（出口の行番号を並べる）
-			var keys []string
-			exits := map[string][]string{}
+			// 同じ確保の同じ行き先は 1 行にまとめる（13 の goto が同じ後始末へ行く、など）
+			type key struct {
+				to, call, v, rel string
+				acq              int
+			}
+			var order []key
+			exits := map[key][]string{}
 			for _, l := range r.Leaks {
 				to := l.Kind
 				if l.Label != "" {
 					to = "goto " + l.Label
 				}
-				v := ""
-				if l.Var != "" {
-					v = " " + l.Var
-				}
-				k := fmt.Sprintf("%s: after %s%s at %d, no %s", to, l.Call, v, l.Acquire, l.Release)
+				k := key{to, l.Call, l.Var, l.Release, l.Acquire}
 				if _, ok := exits[k]; !ok {
-					keys = append(keys, k)
+					order = append(order, k)
 				}
 				exits[k] = append(exits[k], strconv.Itoa(l.Exit))
 			}
-			for _, k := range keys {
-				b.line("  %5s %s", strings.Join(exits[k], ","), k)
+			b.line("paths that may leave without the release (heuristic): %d", len(r.Leaks))
+			for _, k := range order {
+				at := exits[k]
+				where := at[0]
+				if len(at) > 1 {
+					shown := at
+					if len(shown) > 6 {
+						shown = append(append([]string{}, at[:6]...), "...")
+					}
+					where = strings.Join(shown, ",") + " (" + strconv.Itoa(len(at)) + " exits)"
+				}
+				v := ""
+				if k.v != "" {
+					v = " " + k.v
+				}
+				b.line("  %s %s: after %s%s at %d, no %s", where, k.to, k.call, v, k.acq, k.rel)
 			}
 		}
-		b.line("every exit:")
 	}
-	var prev []string
-	prevLine := 0
+	var prev whenPrev
 	for i, x := range r.Exits {
 		if i == maxRows {
 			b.more(i, len(r.Exits))
@@ -2869,8 +2885,7 @@ func Exits(r engine.ExitsResult) string {
 		if x.InLabel != "" {
 			in = "  (under " + x.InLabel + ")"
 		}
-		b.line("  %5d %s%s%s%s", x.Line, clip(x.Text, 90), in, whenAfter(x.When, prev, prevLine), cond(x.Cond))
-		prev, prevLine = x.When, x.Line
+		b.line("  %5d %s%s%s%s", x.Line, clip(x.Text, 90), in, prev.next(x.Line, x.When), cond(x.Cond))
 	}
 	for _, lb := range r.Labels {
 		var from []string
@@ -2885,6 +2900,9 @@ func Exits(r engine.ExitsResult) string {
 			src += "; also falls in from the code above"
 		}
 		b.line("label %s (line %d): %s", lb.Name, lb.Line, src)
+		if lb.Comment != "" {
+			b.line("  /* %s */", lb.Comment)
+		}
 		for _, s := range lb.Stmts {
 			b.line("  %5d %s", s.Line, clip(s.Text, 110))
 		}
@@ -2897,16 +2915,21 @@ func Exits(r engine.ExitsResult) string {
 	}
 	if len(r.Acquires) > 0 {
 		b.line("acquires checked:")
-		prev, prevLine = nil, 0
+		var aprev whenPrev
 		for _, a := range r.Acquires {
 			v := ""
 			if a.Var != "" {
 				v = " " + a.Var
 			}
-			b.line("  %5d %s%s (released by %s)%s", a.Line, a.Call, v, strings.Join(a.Release, "|"), whenAfter(a.When, prev, prevLine))
-			prev, prevLine = a.When, a.Line
+			kept := ""
+			if a.KeptIn != "" {
+				kept = "; kept in " + a.KeptIn + ", not flagged once stored"
+			}
+			b.line("  %5d %s%s (released by %s%s)%s", a.Line, a.Call, v, strings.Join(a.Release, "|"), kept, aprev.next(a.Line, a.When))
 		}
 		b.line("note: %s", r.Note)
+	} else if len(r.Exits) > 1 || len(r.Labels) > 0 {
+		b.line("paths that skip a release: no acquire from the pair table here (add one with --pair ACQ:REL)")
 	}
 	b.hint(r.Hint)
 	return b.String()

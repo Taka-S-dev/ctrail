@@ -361,7 +361,11 @@ left out of the links. `next:` skips an error-report function entered through a 
   pairs, `X_new`/`X_free`). A flagged path is a candidate: it is not flagged when it is the
   acquire's own failure check, returns the variable, hands it on or passes it to a
   `*free`/`*put`/`*release`/`*destroy`/`*close` call, but ownership moved some other way is not
-  seen. Paths that jump backward can be missed.
+  seen. An allocation stored in a member of an object from outside (a parameter, a global) is
+  that object's once stored, unless the function frees that member on its error paths. Read
+  the label comment shown under each label (it often says cleanup is skipped on purpose).
+  `<as 6216>` in `[when]` means the conditions of that row, then the ones listed after it.
+  Paths that jump backward can be missed.
 - **`raises`** finds error calls (PANIC, BUG, abort, exit, FATAL, ERROR, WARN, assert, OpenSSL
   errors, ...) in the callees, with the chain and `[when]` of each. It follows a few calls
   through function pointers to their targets (hop `through ->m`) and lists the ones it did not;
