@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,10 +85,15 @@ type StackResult struct {
 	Frames []StackFrame `json:"frames"`
 	Links  []StackLink  `json:"links"`
 	// Connected はつながりが見えた段の数、Checked は確かめた段の数
-	Connected int    `json:"connected"`
-	Checked   int    `json:"checked"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Hint      string `json:"hint,omitempty"`
+	Connected int  `json:"connected"`
+	Checked   int  `json:"checked"`
+	Truncated bool `json:"truncated,omitempty"`
+	// Next は読み始めるとよいフレーム（内側から、ツリーに定義のある最初のフレーム。ただし
+	// エラーを報告するマクロ（ereport、WARN_ON）を通して入った報告の関数は飛ばし、その
+	// マクロを使ったフレームにする）。無ければ -1。NextSkipped は飛ばした報告の関数
+	Next        int    `json:"next"`
+	NextSkipped string `json:"next_skipped,omitempty"`
+	Hint        string `json:"hint,omitempty"`
 }
 
 const (
@@ -124,7 +128,7 @@ func (e *Engine) Stack(ctx context.Context, o StackOptions) (StackResult, error)
 		reverseFrames(raws)
 	}
 	deadline := time.Now().Add(stackBudget)
-	sc := &stackCtx{e: e, callees: map[string]*CalleesResult{}, raw: map[string][]search.CalleeHit{}, deadline: deadline}
+	sc := &stackCtx{e: e, callees: map[string]*CalleesResult{}, raw: map[string][]search.CalleeHit{}, stores: map[string][]funcStore{}, deadline: deadline}
 	frames := e.stackFrames(ctx, raws)
 	links := sc.link(ctx, frames)
 	// 名前だけの一覧は向きが分からない。指定が無く、逆に並べた方がつながるなら逆にする
@@ -153,11 +157,43 @@ func (e *Engine) Stack(ctx context.Context, o StackOptions) (StackResult, error)
 			res.Connected++
 		}
 	}
+	res.Next, res.NextSkipped = stackNext(frames, links)
 	if time.Now().After(deadline) {
 		res.Truncated = true
 		res.Hint = joinNote(res.Hint, "the time budget ran out; links checked last may say unseen where a longer search would connect them")
 	}
 	return res, nil
+}
+
+// reReportName はエラーを報告する・止める関数やマクロの名前に出てくる語。
+var reReportName = regexp.MustCompile(`(?i)err|abort|panic|assert|fail|bug|warn|die|fatal|report|except|throw|oops`)
+
+// stackNext は読み始めるとよいフレームを選ぶ。内側から、ツリーに定義のある最初のフレーム。
+// それがエラーを報告するマクロを通して呼ばれた報告の関数（`ereport(ERROR, ...)` の
+// errfinish）なら、報告そのものは見ても仕方がないので、マクロを使った外側のフレームにする。
+func stackNext(frames []StackFrame, links []StackLink) (int, string) {
+	linkTo := map[int]StackLink{}
+	for _, l := range links {
+		linkTo[l.Callee] = l
+	}
+	var skipped []string
+	for i := 0; i < len(frames); i++ {
+		f := frames[i]
+		if f.Def == nil || f.Unreliable {
+			continue
+		}
+		if l, ok := linkTo[f.N]; ok && l.How == "macro" && (reReportName.MatchString(f.Func) || reReportName.MatchString(l.Via)) && frames[l.Caller].Def != nil {
+			skipped = append(skipped, f.Func+" (through "+l.Via+")")
+			continue
+		}
+		return i, strings.Join(skipped, ", ")
+	}
+	for i, f := range frames {
+		if f.Def != nil && !f.Unreliable {
+			return i, ""
+		}
+	}
+	return -1, ""
 }
 
 func reverseFrames(fs []rawFrame) {
@@ -345,30 +381,42 @@ func (e *Engine) locateStackPath(p string) (rel, abs string, ok bool) {
 	return e.locateDiffPath(p)
 }
 
-// stackCtx は 1 回の stack の問い合わせの控え。
+// stackCtx は 1 回の stack の問い合わせの控え（段ごとの確かめを並べて行うので、控えは
+// mu の下で読み書きする）。
 type stackCtx struct {
 	e        *Engine
 	callees  map[string]*CalleesResult // 定義の位置 → callees の答え
 	raw      map[string][]search.CalleeHit
+	stores   map[string][]funcStore // 関数の名前 → それを入れているメンバー
 	mu       sync.Mutex
 	deadline time.Time
 }
 
 func (s *stackCtx) calleesOf(ctx context.Context, l Loc) *CalleesResult {
 	k := l.File + ":" + strconv.Itoa(l.Line)
-	if r, ok := s.callees[k]; ok {
+	s.mu.Lock()
+	r, ok := s.callees[k]
+	s.mu.Unlock()
+	if ok {
 		return r
 	}
 	var out *CalleesResult
 	if r, err := s.e.Callees(ctx, CalleesOptions{File: l.File, Line: l.Line}); err == nil {
 		out = &r
 	}
+	s.mu.Lock()
 	s.callees[k] = out
+	s.mu.Unlock()
 	return out
 }
 
+// stackLinkWorkers は段の確かめを並べて行う数。1 段の確かめは呼び出し先ごとに索引を
+// 引く（プロセスを起こす）ので、段を順に確かめると 15 段で 10 秒を超える。
+const stackLinkWorkers = 6
+
 // link は内側から並べたフレームの、隣り合う組を確かめる。`? ` の付いた信用できない
-// フレームは飛ばし、その前後をつなぐ。
+// フレームは飛ばし、その前後をつなぐ。定義の決まっている組は並べて確かめ、決まらない
+// フレーム（確かめの中で定義を選び直す）を含む組は、その後で順に確かめる。
 func (s *stackCtx) link(ctx context.Context, frames []StackFrame) []StackLink {
 	var idx []int
 	for i, f := range frames {
@@ -376,10 +424,31 @@ func (s *stackCtx) link(ctx context.Context, frames []StackFrame) []StackLink {
 			idx = append(idx, i)
 		}
 	}
-	links := []StackLink{}
-	for k := 0; k+1 < len(idx); k++ {
+	n := len(idx) - 1
+	if n < 0 {
+		n = 0
+	}
+	links := make([]StackLink, n)
+	var later []int
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, stackLinkWorkers)
+	for k := 0; k < n; k++ {
 		callee, caller := &frames[idx[k]], &frames[idx[k+1]]
-		links = append(links, s.check(ctx, caller, callee))
+		if callee.Pick == "ambiguous" || caller.Pick == "ambiguous" {
+			later = append(later, k)
+			continue
+		}
+		wg.Add(1)
+		go func(k int, caller, callee *StackFrame) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			links[k] = s.check(ctx, caller, callee)
+		}(k, caller, callee)
+	}
+	wg.Wait()
+	for _, k := range later {
+		links[k] = s.check(ctx, &frames[idx[k+1]], &frames[idx[k]])
 	}
 	return links
 }
@@ -446,8 +515,10 @@ func stackRank(how string) int {
 		return 2
 	case "pointer":
 		return 3
-	case "bridge":
+	case "passed":
 		return 4
+	case "bridge":
+		return 5
 	}
 	return 9
 }
@@ -499,6 +570,23 @@ func (s *stackCtx) checkFrom(ctx context.Context, at Loc, caller, callee *StackF
 		}
 		return l
 	}
+	// 名前で渡している（`INDIRECT_CALL_2(p->handler, NAME, ...)`、`NF_HOOK(..., NAME)`）
+	if p, ok := s.passedLink(ctx, at, name, frameLine); ok {
+		if callee.Pick != "only" && callee.Pick != "none" {
+			c := s.e.enrichCallee(ctx, name, abs, at.File)
+			s.pickByCaller(callee, &c, &p)
+		}
+		return p
+	}
+	// メンバーを通す呼び出しの行き先（callees の答えを待たずに）
+	if p, ok := s.memberLink(ctx, at, raw, name, frameLine); ok {
+		return p
+	}
+	// 引数で受けた関数をメンバーへ入れる登録（`open_softirq(NR, f)`）を通して、呼び出し元の
+	// `->m(` に届くか
+	if r, ok := s.registeredLink(ctx, at, raw, name); ok {
+		return r
+	}
 	cr := s.calleesOf(ctx, at)
 	if cr == nil {
 		l.How = "unknown"
@@ -520,6 +608,9 @@ func (s *stackCtx) checkFrom(ctx context.Context, at Loc, caller, callee *StackF
 		switch l.How {
 		case "macro":
 			l.Via = hit.ViaMacro
+			if ln := callStartBefore(abs, at.Line, hit.ViaMacro, frameLine); ln > 0 {
+				l.Line, l.Text = ln, lineText(abs, ln)
+			}
 		case "local":
 			l.Via = hit.Via
 		}
@@ -527,7 +618,7 @@ func (s *stackCtx) checkFrom(ctx context.Context, at Loc, caller, callee *StackF
 		return l
 	}
 	// ラッパーのマクロのうち、callees が選んだのとは別の #define（#if で分かれたもの）が呼ぶ
-	if m, ok := s.macroWithOtherDef(ctx, cr, raw, name); ok {
+	if m, ok := s.macroWithOtherDef(ctx, cr, raw, name, frameLine); ok {
 		return m
 	}
 	// 関数ポインタを通す呼び出しの行き先
@@ -542,8 +633,8 @@ func (s *stackCtx) checkFrom(ctx context.Context, at Loc, caller, callee *StackF
 			return l
 		}
 	}
-	// 間の関数を 1 つ挟んで届くか（インライン化で消えたフレーム）
-	if b, ok := s.bridge(ctx, cr, name); ok {
+	// 間の関数を 1〜2 つ挟んで届くか（インライン化で消えたフレーム）
+	if b, ok := s.bridge(ctx, at, cr, name, frameLine); ok {
 		return b
 	}
 	switch {
@@ -569,7 +660,7 @@ func (s *stackCtx) checkFrom(ctx context.Context, at Loc, caller, callee *StackF
 // macroWithOtherDef は、呼び出し元が使うマクロ（callees が落としたもの）の #define の
 // どれかが name を呼んでいるかを見る。#if で分かれたマクロ（Assert が何もしない形と
 // 失敗を報告する形を持つ）では、callees は 1 つの #define しか見ない。
-func (s *stackCtx) macroWithOtherDef(ctx context.Context, cr *CalleesResult, raw []search.CalleeHit, name string) (StackLink, bool) {
+func (s *stackCtx) macroWithOtherDef(ctx context.Context, cr *CalleesResult, raw []search.CalleeHit, name string, frameLine int) (StackLink, bool) {
 	seen := map[string]bool{}
 	for _, m := range cr.Excluded.Macros {
 		if seen[m] || len(seen) >= 40 {
@@ -596,6 +687,11 @@ func (s *stackCtx) macroWithOtherDef(ctx context.Context, cr *CalleesResult, raw
 					l.Line, l.Text = x.CallLine, strings.TrimSpace(x.Text)
 					break
 				}
+			}
+			// 本体の呼び出しの名前は 1 つにまとめてあるので、フレームの行の呼び出し（その行か、
+			// その前で一番近い呼び出し）を本体から探し直す
+			if ln := callStartBefore(s.e.Abs(cr.File), cr.Line, m, frameLine); ln > 0 {
+				l.Line, l.Text = ln, lineText(s.e.Abs(cr.File), ln)
 			}
 			if len(defs) > 1 {
 				l.Note = "the #define at " + h.File + ":" + strconv.Itoa(h.Line) + " calls it (" + strconv.Itoa(len(defs)) + " #defines of " + m + "; which one is built depends on #if)"
@@ -708,32 +804,25 @@ func (s *stackCtx) pointerReaches(ctx context.Context, file string, ic *Indirect
 	return false
 }
 
-// bridge は呼び出し先のうち 1 つが name を直接呼んでいるかを見る。見つかれば、その関数が
-// フレームから消えている（インライン化された）と読める。
-func (s *stackCtx) bridge(ctx context.Context, cr *CalleesResult, name string) (StackLink, bool) {
-	var cands []Callee
-	for _, c := range cr.Callees {
-		if c.Def == nil || c.Kind != "func" || c.Trivial || c.NotVisible {
-			continue
-		}
-		cands = append(cands, c)
+// callStartBefore は定義 defLine の関数の本体で、frameLine 行か、その前で一番近い
+// `name(` の行を返す（複数行にわたる呼び出しでは、フレームの行は呼び出しの途中になる）。
+// frameLine が 0 か、見つからなければ 0。
+func callStartBefore(abs string, defLine int, name string, frameLine int) int {
+	if frameLine <= 0 {
+		return 0
 	}
-	// static の関数（インライン化されやすい）を先に
-	sort.SliceStable(cands, func(i, j int) bool {
-		return isStaticDef(s.e.Abs(cands[i].Def.File), cands[i].Def.Line) && !isStaticDef(s.e.Abs(cands[j].Def.File), cands[j].Def.Line)
-	})
-	for i, c := range cands {
-		if i == stackBridgeFanout || time.Now().After(s.deadline) || ctx.Err() != nil {
-			break
-		}
-		for _, x := range s.rawCallees(ctx, *c.Def) {
-			if !x.Indirect && x.Name == name {
-				return StackLink{How: "bridge", Via: c.Name, File: cr.File, Line: c.CallLine, Text: c.Text,
-					Note: c.Name + " (not in the stack) calls " + name + " at " + c.Def.File + ":" + strconv.Itoa(x.CallLine) + "; it was probably inlined, or the frame was left out"}, true
-			}
+	sc := scopeAt(abs, defLine)
+	if sc.start == 0 || frameLine < sc.start || frameLine > sc.end {
+		return 0
+	}
+	code := search.CodeLines(sc.lines)
+	re := regexp.MustCompile(`(?:^|[^\w.>])` + regexp.QuoteMeta(name) + `\s*\(`)
+	for i := frameLine; i >= sc.start && i > frameLine-40; i-- {
+		if i <= len(code) && re.MatchString(code[i-1]) {
+			return i
 		}
 	}
-	return StackLink{}, false
+	return 0
 }
 
 // lineCalling は file の line 行に name の語があればその行を、無ければ 1 行前（戻り先の

@@ -51,11 +51,13 @@ func Stack(r engine.StackResult) string {
 		b.line("hint: the stack was long or the search ran out of time; some frames or links were not checked")
 	}
 	b.hint(r.Hint)
-	for _, f := range r.Frames {
-		if f.Def != nil && !f.Unreliable {
-			b.line("next: context %s@%s (the innermost frame defined in the tree)", f.Func, f.Def.File)
-			break
+	if r.Next >= 0 && r.Next < len(r.Frames) && r.Frames[r.Next].Def != nil {
+		f := r.Frames[r.Next]
+		why := "the innermost frame defined in the tree"
+		if r.NextSkipped != "" {
+			why = "the innermost frame defined in the tree past the error report " + r.NextSkipped
 		}
+		b.line("next: context %s@%s (%s)", f.Func, f.Def.File, why)
 	}
 	return b.String()
 }
@@ -166,8 +168,10 @@ func linkText(r engine.StackResult, l engine.StackLink) string {
 			u = " (matched by member name only)"
 		}
 		return "<- " + caller + ": through pointer " + l.Via + u + at + note
+	case "passed":
+		return "<- " + caller + ": passes it as a function pointer" + at + note
 	case "bridge":
-		return "<- " + caller + ": through " + l.Via + at + note
+		return "<- " + caller + ": through " + l.Via + " (inlined?)" + at + note
 	case "unseen":
 		return "<- " + caller + ": NOT SEEN" + at + note
 	}

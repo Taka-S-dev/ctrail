@@ -773,7 +773,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return outIndexed(e, in.JSONOpt, r, func() string { return render.Body(r) })
 		})
 
-	addTool(s, reg, &mcp.Tool{Name: "raises", Description: "Error and abort sites a function can reach (its body and callees depth levels down), grouped by level, each with its call chain and condition. A heuristic; pointer calls are not followed."},
+	addTool(s, reg, &mcp.Tool{Name: "raises", Description: "Error and abort sites a function can reach (its body and callees depth levels down), grouped by level, each with its call chain and condition. A heuristic; a few calls through function pointers are followed to their targets (the hop says through ->m), the rest are listed in the hint; likely callees are read first."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in raisesIn) (*mcp.CallToolResult, any, error) {
 			ctx, err := e.WithProfile(ctx, in.ProfileMarkOpt.spec())
 			if err != nil {
@@ -882,7 +882,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return out(in.JSONOpt, r, func() string { return render.Logsite(r) })
 		})
 
-	addTool(s, reg, &mcp.Tool{Name: "stack", Description: "From a pasted backtrace or crash dump (gdb, sanitizers, oops, WinDbg, or names) to each frame's definition, checking each hop against the call graph (NOT SEEN: inlined, tail call or wrong stack)."},
+	addTool(s, reg, &mcp.Tool{Name: "stack", Description: "From a pasted backtrace or crash dump (gdb, sanitizers, oops, WinDbg, or names) to each frame's definition, checking each hop against the call graph: direct, through a macro, through a function pointer (also one passed by name or registered at run time), or across 1-2 inlined functions; NOT SEEN means none of these was found. next: names the frame to read first."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in stackIn) (*mcp.CallToolResult, any, error) {
 			if in.Order != "" && in.Order != "inner" && in.Order != "outer" {
 				return nil, nil, errors.New("order must be inner or outer (or omitted)")

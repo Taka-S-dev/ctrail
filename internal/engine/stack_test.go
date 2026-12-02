@@ -14,6 +14,7 @@ import (
 //	                                         決まらなければ name:?）
 //	// want stack-order F... = innermost-first  名前だけの一覧を読んだ向き
 //	// want stack-line F... = name:ok           フレームの行の確かめ（ok / other / outside）
+//	// want stack-next F... = name               読み始めるとよいフレーム（next: の行）
 //
 // F は NAME か NAME@FILE[:LINE]（gdb の `#N NAME () at FILE:LINE` の形にして渡す）。
 var extraScenarioCases = map[string]func(*Engine, scenarioCase) (string, error){
@@ -21,6 +22,7 @@ var extraScenarioCases = map[string]func(*Engine, scenarioCase) (string, error){
 	"stack-def":   runStackCase,
 	"stack-order": runStackCase,
 	"stack-line":  runStackCase,
+	"stack-next":  runStackCase,
 }
 
 func runStackCase(e *Engine, c scenarioCase) (string, error) {
@@ -52,6 +54,11 @@ func runStackCase(e *Engine, c scenarioCase) (string, error) {
 		}
 	case "stack-order":
 		return r.Order, nil
+	case "stack-next":
+		if r.Next < 0 {
+			return "none", nil
+		}
+		return r.Frames[r.Next].Func, nil
 	case "stack-line":
 		for _, f := range r.Frames {
 			if f.LineCheck != "" {

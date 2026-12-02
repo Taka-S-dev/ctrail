@@ -207,10 +207,13 @@ that print at another level rank lower.
 When the report has a backtrace (gdb `bt`, a sanitizer report, a kernel oops, a Windows call
 stack), paste it into `stack` first. Each frame is mapped to its definition (a same-named
 static is picked by the frame's file or by the caller), and each hop is marked `direct call`,
-`through macro`, `through pointer ->m`, `through G` (G is not in the stack: probably inlined)
-or `NOT SEEN`. A NOT SEEN hop is where to look: an inlined or tail call, a callback stored
+`through macro`, `through pointer ->m` (also a function registered at run time, such as a
+softirq handler), `passes it as a function pointer` (named as an argument, as in
+`INDIRECT_CALL_2(...)` or a hook's okfn), `through G (inlined?)` (G, or `G -> H`, is not in
+the stack) or `NOT SEEN`. A NOT SEEN hop is where to look: a tail call, a callback stored
 where the text does not show, or a stack from another build. Frames marked `?` in an oops are
-left out of the links.
+left out of the links. `next:` skips an error-report function entered through a macro
+(`ereport` -> `errfinish`) and names the frame that raised it.
 
 1. `context F` for the function in the report (or `def` + `body`).
 2. Follow the `*` callees with `context` or `body`; for a call through a function pointer,
