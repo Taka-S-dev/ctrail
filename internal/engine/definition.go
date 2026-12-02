@@ -494,8 +494,8 @@ func (e *Engine) SymbolSearch(ctx context.Context, pattern, kind string, caseSen
 	}
 	if limit < 1 {
 		limit = 50
-	} else if limit > 200 {
-		limit = 200
+	} else if limit > SymMaxLimit {
+		limit = SymMaxLimit
 	}
 	hits, truncated, err := search.CtagsSearchSymbolNames(ctx, pattern, e.Root, kind, caseSensitive, limit, path)
 	if err != nil {

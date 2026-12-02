@@ -382,11 +382,9 @@ func Search(r engine.SearchResult) string {
 		head += fmt.Sprintf("; more from --offset %d", r.NextOffset)
 	}
 	b.line("%s", head)
-	for i, h := range r.Hits {
-		if i == maxRows*2 {
-			b.more(i, len(r.Hits))
-			break
-		}
+	// 行の数は --limit（エンジンが取る数）で決まる。ここでさらに切ると --limit 0（全部）が
+	// 全部にならない。長すぎれば --max-chars が切り、どこに残りがあるかを言う
+	for _, h := range r.Hits {
 		where := ""
 		if h.Func != "" {
 			where = fmt.Sprintf(" [%s@%d]", h.Func, h.FuncAt)
@@ -465,8 +463,12 @@ func References(r engine.RefResult) string {
 		of += " through " + r.Receiver
 	}
 	count := strconv.Itoa(len(r.Refs))
-	if r.Total > len(r.Refs) {
+	switch {
+	case r.Total > len(r.Refs):
 		count += " of " + strconv.Itoa(r.Total)
+	case r.Truncated:
+		// 上限で止めて、全部の数は数えていない（見せた数を全部と読ませない）
+		count += " shown; more exist (the total was not counted)"
 	}
 	if r.Read {
 		of = "reads of " + of

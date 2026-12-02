@@ -78,8 +78,8 @@ func (e *Engine) Search(ctx context.Context, o SearchOptions) (SearchResult, err
 	ctxLines := o.Context
 	if ctxLines < 0 {
 		ctxLines = 0
-	} else if ctxLines > 8 {
-		ctxLines = 8
+	} else if ctxLines > SearchMaxContext {
+		ctxLines = SearchMaxContext
 	}
 	opts := search.Options{
 		Pattern: o.Pattern,

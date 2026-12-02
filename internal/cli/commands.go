@@ -306,6 +306,7 @@ func cmdCallees(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	c.clampNote("depth", r.Depth)
 	return c.emitGraph(*format, r, func() string { return render.Callees(r) }, func(f string) string { return render.CalleesGraph(r, f) })
 }
 
@@ -407,6 +408,7 @@ func cmdImpact(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	c.clampNote("depth", min(o.Depth, engine.ImpactMaxDepth))
 	return c.emitGraph(*format, r, func() string { return render.Impact(r) }, func(f string) string { return render.ImpactGraph(r, f) })
 }
 
