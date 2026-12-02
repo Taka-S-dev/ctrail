@@ -1738,6 +1738,16 @@ func memberRow(f engine.Field, depth int, layout bool) string {
 
 func TypeOf(r engine.TypeOfResult) string {
 	var b buf
+	if r.Struct == "" && r.Type != "" {
+		// 型は読めた。struct ではない（スカラー、ポインタ、関数ポインタ）
+		what := "not a struct"
+		if r.FuncPtr {
+			what = "a function pointer"
+		}
+		b.line("%s at %s: %s (%s)", r.Expr, loc(r.File, r.Line), r.Type, what)
+		b.hint(r.Hint)
+		return b.String()
+	}
 	if r.Struct == "" {
 		b.line("%s at %s: type not found", r.Expr, loc(r.File, r.Line))
 		b.hint(r.Hint)

@@ -382,7 +382,11 @@ type TypeOfResult struct {
 	Line   int    `json:"line"`
 	Struct string `json:"struct,omitempty"` // 式の型の struct / union（辿れなければ空）
 	Def    *Loc   `json:"def,omitempty"`
-	Hint   string `json:"hint,omitempty"`
+	// Type は、型までは読めたが struct / union ではないときのその型（`const char *`）、
+	// FuncPtr はそれが関数ポインタであること
+	Type    string `json:"type,omitempty"`
+	FuncPtr bool   `json:"func_ptr,omitempty"`
+	Hint    string `json:"hint,omitempty"`
 }
 
 // reChain は `s->method`、`file.f_op`、`(*p)->ops` の識別子の並び。
@@ -424,9 +428,11 @@ func (e *Engine) TypeOf(ctx context.Context, file string, line int, expr string)
 					if named == "" {
 						named = strings.TrimSpace(typ)
 					}
-					res.Hint = "'" + expr + "' is a function pointer (" + named + "), not a struct; `targets " + res.File + ":" + strconv.Itoa(line) + "` lists the functions a call through it can reach"
+					res.Type, res.FuncPtr = named, true
+					res.Hint = "`targets " + res.File + ":" + strconv.Itoa(line) + "` lists the functions a call through it can reach"
 				} else {
-					res.Hint = "'" + expr + "' has the type " + strings.TrimSpace(typ) + ", which is not followed to a struct or union (a scalar, a void pointer or a macro type)"
+					res.Type = strings.TrimSpace(typ)
+					res.Hint = ""
 				}
 			}
 		}

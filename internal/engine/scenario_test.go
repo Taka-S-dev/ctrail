@@ -778,9 +778,8 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			return "", err
 		}
 		if r.Struct == "" {
-			if i := strings.Index(r.Hint, "is a function pointer ("); i >= 0 {
-				rest := r.Hint[i+len("is a function pointer ("):]
-				return "fp:" + rest[:strings.Index(rest, ")")], nil
+			if r.FuncPtr {
+				return "fp:" + r.Type, nil
 			}
 			return "none", nil
 		}
