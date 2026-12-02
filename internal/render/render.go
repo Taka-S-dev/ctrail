@@ -79,6 +79,28 @@ func when(w []string) string {
 	return "  [when " + strings.Join(w, "; ") + "]"
 }
 
+// whenAfter は行の条件 w を、すぐ上の行（prevLine の行、条件 prev）と頭が同じ分を省いて
+// 書く: "[when (first 9 as at 6260); if len > 0]"。goto の多い関数では、同じ長い条件が
+// 行ごとに繰り返され、答えの大半になる。省くのは 2 つ以上同じで、短くなるときだけ。
+func whenAfter(w, prev []string, prevLine int) string {
+	k := 0
+	for k < len(w) && k < len(prev) && w[k] == prev[k] {
+		k++
+	}
+	if k < 2 || prevLine == 0 {
+		return when(w)
+	}
+	ref := fmt.Sprintf("(first %d as at %d)", k, prevLine)
+	if k == len(w) && k == len(prev) {
+		ref = fmt.Sprintf("(same as at %d)", prevLine)
+	}
+	short := "  [when " + strings.Join(append([]string{ref}, w[k:]...), "; ") + "]"
+	if full := when(w); len(full) <= len(short) {
+		return full
+	}
+	return short
+}
+
 // held は呼び出しの行で持っているロック（? は一部の道でだけ）。
 func held(h []string) string {
 	if len(h) == 0 {
@@ -2661,6 +2683,38 @@ const raisesPerLevel = 20
 func Exits(r engine.ExitsResult) string {
 	var b buf
 	b.line("exits of %s (%s-%d): %d exit(s), %d label(s)", r.Func, loc(r.File, r.Line), r.End, len(r.Exits), len(r.Labels))
+	// 答えの要（解放せずに出るかもしれない道）を先に書く。一覧の後に置くと --max-chars で切れる
+	if len(r.Acquires) > 0 {
+		if len(r.Leaks) == 0 {
+			b.line("no path seen leaving without the matching release")
+		} else {
+			b.line("paths that may leave without the release (heuristic):")
+			// 同じ取得・同じ出口の種類の行は 1 行にまとめる（出口の行番号を並べる）
+			var keys []string
+			exits := map[string][]string{}
+			for _, l := range r.Leaks {
+				to := l.Kind
+				if l.Label != "" {
+					to = "goto " + l.Label
+				}
+				v := ""
+				if l.Var != "" {
+					v = " " + l.Var
+				}
+				k := fmt.Sprintf("%s: after %s%s at %d, no %s", to, l.Call, v, l.Acquire, l.Release)
+				if _, ok := exits[k]; !ok {
+					keys = append(keys, k)
+				}
+				exits[k] = append(exits[k], strconv.Itoa(l.Exit))
+			}
+			for _, k := range keys {
+				b.line("  %5s %s", strings.Join(exits[k], ","), k)
+			}
+		}
+		b.line("every exit:")
+	}
+	var prev []string
+	prevLine := 0
 	for i, x := range r.Exits {
 		if i == maxRows {
 			b.more(i, len(r.Exits))
@@ -2670,7 +2724,8 @@ func Exits(r engine.ExitsResult) string {
 		if x.InLabel != "" {
 			in = "  (under " + x.InLabel + ")"
 		}
-		b.line("  %5d %s%s%s%s", x.Line, clip(x.Text, 90), in, when(x.When), cond(x.Cond))
+		b.line("  %5d %s%s%s%s", x.Line, clip(x.Text, 90), in, whenAfter(x.When, prev, prevLine), cond(x.Cond))
+		prev, prevLine = x.When, x.Line
 	}
 	for _, lb := range r.Labels {
 		var from []string
@@ -2697,28 +2752,14 @@ func Exits(r engine.ExitsResult) string {
 	}
 	if len(r.Acquires) > 0 {
 		b.line("acquires checked:")
+		prev, prevLine = nil, 0
 		for _, a := range r.Acquires {
 			v := ""
 			if a.Var != "" {
 				v = " " + a.Var
 			}
-			b.line("  %5d %s%s (released by %s)%s", a.Line, a.Call, v, strings.Join(a.Release, "|"), when(a.When))
-		}
-		if len(r.Leaks) == 0 {
-			b.line("no path seen leaving without the matching release")
-		} else {
-			b.line("paths that may leave without the release (heuristic):")
-			for _, l := range r.Leaks {
-				to := l.Kind
-				if l.Label != "" {
-					to = "goto " + l.Label
-				}
-				v := ""
-				if l.Var != "" {
-					v = " " + l.Var
-				}
-				b.line("  %5d %s: after %s%s at %d, no %s", l.Exit, to, l.Call, v, l.Acquire, l.Release)
-			}
+			b.line("  %5d %s%s (released by %s)%s", a.Line, a.Call, v, strings.Join(a.Release, "|"), whenAfter(a.When, prev, prevLine))
+			prev, prevLine = a.When, a.Line
 		}
 		b.line("note: %s", r.Note)
 	}
