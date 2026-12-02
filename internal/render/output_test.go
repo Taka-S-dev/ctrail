@@ -52,6 +52,11 @@ func TestCallersCountsAndArgSummaryFirst(t *testing.T) {
 	if !strings.Contains(g, "src/a/  3 call(s) in 2 file(s)  f, g") || !strings.Contains(g, "src/b/  1 call(s) in 1 file(s)  h") {
 		t.Errorf("want the calls counted per directory:\n%s", g)
 	}
+	// --value で絞ったときの値ごとの数は、絞る前の数だと言う（見出しは絞った後の数）
+	r.Value = "BUFFER_LOCK_UNLOCK"
+	if out := Callers(r); !strings.Contains(out, "\narg 2 by value, all 3 call(s) before --value: BUFFER_LOCK_UNLOCK x3\n") {
+		t.Errorf("want the arg summary marked as counted before --value:\n%s", out)
+	}
 	if CheckCallersGroup("line") == nil || CheckCallersGroup("file") != nil {
 		t.Error("want func, file and dir accepted and other groups refused")
 	}

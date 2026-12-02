@@ -610,7 +610,16 @@ func Callers(r engine.CallersResult) string {
 			}
 			parts = append(parts, fmt.Sprintf("%s%s x%d", clip(a.Value, 40), argValue(a.Resolved), a.Count))
 		}
-		b.line("arg %d by value: %s", r.Arg, strings.Join(parts, ", "))
+		if r.Value != "" {
+			// 値ごとの数は --value で絞る前のもの。見出しの数（絞った後）と食い違って見えないよう言う
+			total := 0
+			for _, a := range r.Args {
+				total += a.Count
+			}
+			b.line("arg %d by value, all %d call(s) before --value: %s", r.Arg, total, strings.Join(parts, ", "))
+		} else {
+			b.line("arg %d by value: %s", r.Arg, strings.Join(parts, ", "))
+		}
 	}
 	if r.Value != "" {
 		b.line("kept %d call(s) whose arg %d matches %s (text, regex, or the same macro value)", r.Matched, r.Arg, r.Value)
