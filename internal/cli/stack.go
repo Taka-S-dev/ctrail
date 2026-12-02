@@ -15,6 +15,7 @@ var stdin io.Reader = os.Stdin
 
 func cmdStack(ctx context.Context, c *call) error {
 	order := c.fs.String("order", "", "inner: the list starts at the crashing function (as debuggers print); outer: it starts at the outermost caller (default: inner for backtraces; for a list of names, the order in which more calls connect)")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -43,5 +44,5 @@ func cmdStack(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Stack(r) })
+	return c.emitList(*format, r, func() string { return render.Stack(r) })
 }

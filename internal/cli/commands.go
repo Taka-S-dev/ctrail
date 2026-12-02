@@ -78,6 +78,7 @@ func cmdDef(ctx context.Context, c *call) error {
 	dir := c.fs.String("dir", "", "only definitions under this directory")
 	info := c.fs.Bool("info", false, "add each function's full signature and the comment above it (a #define's full text)")
 	at := c.fs.String("at", "", "FILE:LINE where the name is used: a parameter or local there wins, then definitions in that file")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -106,9 +107,9 @@ func cmdDef(ctx context.Context, c *call) error {
 		}
 		if len(rs) == 1 {
 			r := rs[0]
-			return c.emit(r, func() string { return render.Definition(r) })
+			return c.emitList(*format, r, func() string { return render.Definition(r) })
 		}
-		return c.emit(rs, func() string { return render.Definitions(rs) })
+		return c.emitList(*format, rs, func() string { return render.Definitions(rs) })
 	}
 	if len(c.pos) == 1 {
 		r, err := e.Definition(ctx, c.pos[0], *file, *dir)
@@ -120,13 +121,13 @@ func cmdDef(ctx context.Context, c *call) error {
 			e.AddInfo(rs)
 			r = rs[0]
 		}
-		return c.emit(r, func() string { return render.Definition(r) })
+		return c.emitList(*format, r, func() string { return render.Definition(r) })
 	}
 	rs := e.Definitions(ctx, c.pos, *file, *dir)
 	if *info {
 		e.AddInfo(rs)
 	}
-	return c.emit(rs, func() string { return render.Definitions(rs) })
+	return c.emitList(*format, rs, func() string { return render.Definitions(rs) })
 }
 
 func cmdSym(ctx context.Context, c *call) error {
@@ -134,6 +135,7 @@ func cmdSym(ctx context.Context, c *call) error {
 	cs := c.fs.Bool("case", false, "case-sensitive (default: ignore case)")
 	limit := c.fs.Int("limit", 50, "most results (max 200)")
 	path := c.fs.String("path", "", "only symbols whose path contains this")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -148,7 +150,8 @@ func cmdSym(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.SymbolSearch(r) })
+	c.clampNote("limit", min(*limit, engine.SymMaxLimit))
+	return c.emitList(*format, r, func() string { return render.SymbolSearch(r) })
 }
 
 func cmdSearch(ctx context.Context, c *call) error {
@@ -164,6 +167,7 @@ func cmdSearch(ctx context.Context, c *call) error {
 	c.fs.IntVar(&o.Offset, "offset", 0, "skip this many hits (paging)")
 	group := c.fs.String("group", "", "count the hits per func, file or dir instead of listing them (all hits are counted; --limit caps the groups shown)")
 	files := c.fs.Bool("files", false, "list only the files with their hit counts (--group file without the first hit)")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -184,13 +188,14 @@ func cmdSearch(ctx context.Context, c *call) error {
 		if err != nil {
 			return err
 		}
-		return c.emit(r, func() string { return render.SearchGroups(r) })
+		return c.emitList(*format, r, func() string { return render.SearchGroups(r) })
 	}
+	c.clampNote("context", min(o.Context, engine.SearchMaxContext))
 	r, err := e.Search(ctx, o)
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Search(r) })
+	return c.emitList(*format, r, func() string { return render.Search(r) })
 }
 
 func cmdRefs(ctx context.Context, c *call) error {
@@ -206,6 +211,7 @@ func cmdRefs(ctx context.Context, c *call) error {
 	c.fs.BoolVar(&o.Global, "global", false, "only uses as a variable, leaving out struct members of the same name")
 	c.fs.StringVar(&o.Receiver, "receiver", "", "only member uses through this receiver expression (MyProc keeps MyProc->x, not w->x; a trailing * matches a prefix)")
 	prof := c.profileFlags()
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -225,13 +231,13 @@ func cmdRefs(ctx context.Context, c *call) error {
 		if err != nil {
 			return err
 		}
-		return c.emit(r, func() string { return render.GroupedReferences(r) })
+		return c.emitList(*format, r, func() string { return render.GroupedReferences(r) })
 	}
 	r, err := e.References(ctx, o)
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.References(r) })
+	return c.emitList(*format, r, func() string { return render.References(r) })
 }
 
 func cmdCallers(ctx context.Context, c *call) error {
@@ -450,6 +456,7 @@ func cmdRaises(ctx context.Context, c *call) error {
 	c.fs.IntVar(&o.Depth, "depth", 2, "levels of callees to walk down (1-5)")
 	level := c.fs.String("level", "", "only these levels (comma-separated: ERROR, FATAL, PANIC, BUG, WARN, abort, ...)")
 	prof := c.markProfileFlags()
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -471,13 +478,15 @@ func cmdRaises(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Raises(r) })
+	c.clampNote("depth", r.Depth)
+	return c.emitList(*format, r, func() string { return render.Raises(r) })
 }
 
 func cmdExits(ctx context.Context, c *call) error {
 	o := engine.ExitsOptions{}
 	pair := c.fs.String("pair", "", "more acquire:release pairs to check (comma-separated; * matches the same stem on both sides, a|b lists names)")
 	prof := c.markProfileFlags()
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -499,7 +508,7 @@ func cmdExits(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Exits(r) })
+	return c.emitList(*format, r, func() string { return render.Exits(r) })
 }
 
 func cmdSymbols(_ context.Context, c *call) error {
@@ -903,6 +912,7 @@ func cmdContext(ctx context.Context, c *call) error {
 
 func cmdUnused(ctx context.Context, c *call) error {
 	global := c.fs.Bool("global", false, "functions with external linkage that nothing in the whole tree uses (reads the gtags reference index)")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -918,13 +928,14 @@ func cmdUnused(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Unused(r) })
+	return c.emitList(*format, r, func() string { return render.Unused(r) })
 }
 
 func cmdLogsite(ctx context.Context, c *call) error {
 	o := engine.LogsiteOptions{}
 	c.fs.StringVar(&o.Dir, "dir", "", "only sources under this directory")
 	c.fs.IntVar(&o.Limit, "limit", 10, "most places to show (max 50)")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -941,7 +952,8 @@ func cmdLogsite(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Logsite(r) })
+	c.clampNote("limit", min(o.Limit, engine.LogsiteMaxLimit))
+	return c.emitList(*format, r, func() string { return render.Logsite(r) })
 }
 
 func cmdCycles(ctx context.Context, c *call) error {
@@ -973,6 +985,7 @@ func cmdCycles(ctx context.Context, c *call) error {
 func cmdHubs(ctx context.Context, c *call) error {
 	headers := c.fs.Bool("headers", false, "rank headers by how many source files include them instead of functions")
 	top := c.fs.Int("top", 20, "rows per list")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -989,17 +1002,18 @@ func cmdHubs(ctx context.Context, c *call) error {
 		if err != nil {
 			return err
 		}
-		return c.emit(r, func() string { return render.HeaderHubs(r) })
+		return c.emitList(*format, r, func() string { return render.HeaderHubs(r) })
 	}
 	r, err := e.Hubs(ctx, scope, *top)
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Hubs(r) })
+	return c.emitList(*format, r, func() string { return render.Hubs(r) })
 }
 
 func cmdLocks(ctx context.Context, c *call) error {
 	all := c.fs.Bool("all", false, "keep calls to macros (Assert, getters) in the list of calls made with a lock held")
+	format := c.locFlag()
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -1015,7 +1029,7 @@ func cmdLocks(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(r, func() string { return render.Locks(r) })
+	return c.emitList(*format, r, func() string { return render.Locks(r) })
 }
 
 // useFlag は --use NAME=FILE[:LINE] を何度でも受ける。

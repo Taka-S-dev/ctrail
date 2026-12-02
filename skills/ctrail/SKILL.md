@@ -100,8 +100,13 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 
 `NAME@FILE` picks one of several same-named functions (static ones in different files) in
 `callers`, `callees`, `impact`, `path`, `body`, `def` and `context`. Add `--json` to any
-command for the full data; `--max-chars N` cuts a long text answer (0 for no limit, else at
-least 300; the MCP tools cut at 24,000 characters, keeping the hint lines).
+command for the full data; `--max-chars N` cuts a long answer (0 for no limit, else at
+least 300; the MCP tools cut at 24,000 characters, keeping the hint lines). Through a pipe the
+CLI cuts text at 24,000 characters unless `--max-chars` or `CTRAIL_MAX_CHARS` says otherwise
+(0 = everything). A cut answer ends with the left-out rows counted per directory: pass one of
+them to `--dir` next instead of asking for everything. `callers NAME --group dir` (or `file`,
+`func`) counts the callers when there are many; `--format loc` prints `FILE:LINE:COL: text`
+rows.
 
 ## C++ qualified names
 

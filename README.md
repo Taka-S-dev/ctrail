@@ -24,7 +24,8 @@ depth 2: 1
 ```
 
 It runs only when called: nothing stays resident, and there is no GUI. Output is short text
-meant to be read first; `--json` gives the full data.
+meant to be read first; `--json` gives the full data, and `--format loc` a jump list for an
+editor.
 
 ## Install
 
@@ -67,14 +68,14 @@ ctrail impact hand_state
 | `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
 | `search PATTERN` | text search (SJIS / EUC-JP decoded), each hit with its enclosing function and `#if` blocks; `--group func\|file\|dir` counts every hit per function, file or directory instead, `--files` lists only the files with counts |
 | `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes (also through `WRITE_ONCE`, `atomic_set`, `memcpy` and macros or short functions that write their argument; an address passed to a function whose body is not read is listed apart as "may write"), `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
-| `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes (with the value once macros are computed), `--value V` keeps the calls whose argument matches V as text, a regex or the same value (`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` also keeps `GIN_EXCLUSIVE`), `--held` the locks held at each call (with `--depth 2` or more, also the locks the callers above hold). For a function-pointer variable (a hook), the calls made through it. Calls in yacc grammar actions count (the row names the rule); a struct tag of the same name, a `#define` body that only mentions it and an unregister call are not taken as calls or registrations; a `static` is reachable from a `.c` file that `#include`s it or that it `#include`s |
+| `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes (with the value once macros are computed), `--value V` keeps the calls whose argument matches V as text, a regex or the same value (`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` also keeps `GIN_EXCLUSIVE`), `--held` the locks held at each call (with `--depth 2` or more, also the locks the callers above hold), `--group func|file|dir` counts the direct calls per function, file or directory instead of listing them; the first line gives the number of calls, functions and files. For a function-pointer variable (a hook), the calls made through it. Calls in yacc grammar actions count (the row names the rule); a struct tag of the same name, a `#define` body that only mentions it and an unregister call are not taken as calls or registrations; a `static` is reachable from a `.c` file that `#include`s it or that it `#include`s |
 | `callees NAME\|FILE:LINE[-END]` | what it calls (or a range of lines calls), each with its definition and how sure that is; `*` marks the ones worth reading (not logging or error-message helpers or short getters); calls through function pointers come with the functions they can reach |
 | `targets MEMBER\|FILE:LINE` | which functions a call through a function-pointer member or variable can reach |
 | `path FROM TO` | one call path between two functions (`--depth`, default 4, max 10), through function pointers when needed, rated by its weakest hop; `--all` for several different paths (`--max`, default 3, max 10) |
 | `impact NAME\|--diff FILE` | what a change (or a whole unified diff) can reach: users, then their callers, level by level (a pointer table does not take a level: every call through each member that holds the function is followed; `--diff` walks the same way from each change and names the parent of each row); a name the index does not know is answered at once with close names; `--signature` for what a change of a function's signature has to touch (declarations, every call with its argument count, places that store it, function-pointer types that match, macros) |
 | `body NAME\|FILE:LINE` | the whole function around a name or one line, or only some of its switch cases (`--at`) |
 | `locks NAME\|FILE:LINE` | the locks a function takes and releases, the locks held at each call, returns that leave a lock held and releases of a lock not taken on that path. `START_CRIT_SECTION`/`END_CRIT_SECTION` and `HOLD_INTERRUPTS`/`RESUME_INTERRUPTS` count as held states; `buf = F(...)` where `F` returns with `buf` locked counts as taking it (one level). Calls to macros, getters and common primitives are left out of the call list (counted; `--all` keeps them) |
-| `exits NAME\|FILE:LINE` | every `return` and `goto` with its condition, the cleanup under each label, and acquires (malloc, get, open, lock, ...) a path may return without releasing; `--pair ACQ:REL` adds pairs |
+| `exits NAME\|FILE:LINE` | acquires (malloc, get, open, lock, ...) a path may return without releasing, first; then every `return` and `goto` with its condition (a condition shared with the row above is written as `(first N as at LINE)`), and the cleanup under each label; `--pair ACQ:REL` adds pairs |
 | `raises NAME\|FILE:LINE` | the error and abort sites reachable through its callees (`--depth`, default 2), by level (PANIC, BUG, abort, FATAL, ERROR, WARN, assert, ...), each with its call chain |
 | `hooks [DIR\|FILE]` | the global and static function-pointer variables declared there, with every call through them and every place they are set or saved |
 | `symbols FILE` | the functions in a file with their line ranges, then its structs, typedefs, macros, globals and prototypes |
@@ -155,7 +156,25 @@ print a graph with `--format dot` or `--format mermaid` (MCP `format`) instead o
 With `--json`, an object answer gets a `warnings` field while the index is stale (array
 answers keep their shape; the warning still goes to stderr), and a DOT or Mermaid graph ends
 with the warning as a `//` or `%%` comment line. `--max-chars` is 0 (no limit) or at least
-300; smaller values are refused.
+300; smaller values are refused. A cut text answer keeps its first lines and its hint lines,
+and ends by counting the rows left out per directory (`31 in src/backend/storage/ (12 files)`)
+and naming the flags of that command that narrow it. With `--max-chars`, `--json` keeps valid
+JSON by dropping list items from the end, deepest lists first, and adds an `output_cut` field
+with the number dropped per list; a graph keeps the edges nearest the root and says what it
+left out in a comment.
+
+When stdout is a pipe (an agent calling the command from a shell) and neither `--max-chars`
+nor `CTRAIL_MAX_CHARS` is set, a text answer is cut at 24,000 characters, as over MCP, and
+stderr says so; a terminal or a file gets everything, and so do `--json` and graphs.
+`--max-chars 0` or `CTRAIL_MAX_CHARS=0` prints everything through a pipe too. A value over a
+command's maximum (`callers --depth 9`, `sym --limit 500`, `search --context 20`) is lowered
+and stderr says to what.
+
+`--format loc` (on refs, search, sym, def, callers, callees, path, impact, exits, locks,
+raises, logsite, stack, unused, hubs, includes, cycles and states) prints one
+`FILE:LINE:COL: text` line per row, which an editor can load as a jump list (in Vim,
+`:cexpr system('ctrail refs foo --format loc')`). Paths are relative to the root named on the
+first line; lines that are not locations start with `#`; a caller row points at the call line.
 
 The root is the current folder or the nearest one above it with `GTAGS`, `tags` or `.ctrail`;
 only if there is none, the nearest with `.git`. Pass `--root DIR` (or set `CTRAIL_ROOT`) to
@@ -186,7 +205,10 @@ command names, except that `impact --diff` is `impact_diff`. Every tool is marke
 non-destructive and idempotent (MCP tool annotations), except `index` and `structure`, which
 write index files (`structure` only with `build`), so a client can let the query tools run without asking. Text answers are cut at 24,000
 characters, keeping the hint lines (`max_chars` changes it: at least 300, and the index
-warning counts toward it; `json: true` returns the full data). A search that could not run
+warning counts toward it). `json: true` returns compact JSON under the same limit (list items
+dropped from the end and counted in `output_cut`), and a `format` graph keeps the edges
+nearest the root. `context` with `words` splits the limit between the functions, so each keeps
+its signature, top calls and callers. A search that could not run
 comes back as a tool error, not as an empty answer.
 
 ## What it can and cannot see
