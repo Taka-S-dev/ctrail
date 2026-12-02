@@ -26,6 +26,12 @@ const (
 	lockRelease
 	lockTry        // 取れたかどうかを返す（戻り値で分かれる）
 	lockReleaseAll // その種類のロックを全部放す（LWLockReleaseAll）
+	// lockAssert は、ロックを持っていると言い切る呼び出し（lockdep_assert_held(&l)）。取りも
+	// 放しもしないが、そこから先はそのロックを持っている（呼ぶ側が取っている）とみなす
+	lockAssert
+	// lockQuery は、ロックを持っているかを返すだけの呼び出し（LWLockHeldByMe(l)）。
+	// Assert(...) / WARN_ON(!...) の中で書かれたときだけ lockAssert と同じに読む
+	lockQuery
 )
 
 func (k lockOpKind) String() string {
@@ -36,6 +42,8 @@ func (k lockOpKind) String() string {
 		return "try"
 	case lockReleaseAll:
 		return "release-all"
+	case lockAssert, lockQuery:
+		return "assert"
 	}
 	return "acquire"
 }
@@ -167,6 +175,17 @@ func builtinLockTable() *lockTable {
 	set(lockRelease, "CRITICAL_SECTION", 1, "LeaveCriticalSection")
 	set(lockAcquire, "SRWLOCK", 1, "AcquireSRWLockExclusive", "AcquireSRWLockShared")
 	set(lockRelease, "SRWLOCK", 1, "ReleaseSRWLockExclusive", "ReleaseSRWLockShared")
+	// 持っていると言い切る呼び出し（種類の分からないものは空）と、持っているかを返す呼び出し
+	set(lockAssert, "", 1, "lockdep_assert_held", "lockdep_assert_held_once", "lockdep_assert_held_write",
+		"lockdep_assert_held_read", "lockdep_assert_held_exclusive")
+	set(lockAssert, "spin", 1, "assert_spin_locked", "assert_raw_spin_locked")
+	set(lockAssert, "irq", 0, "lockdep_assert_irqs_disabled")
+	set(lockAssert, "preempt", 0, "lockdep_assert_preemption_disabled")
+	set(lockQuery, "", 1, "lockdep_is_held", "lockdep_is_held_type")
+	set(lockQuery, "LWLock", 1, "LWLockHeldByMe", "LWLockHeldByMeInMode")
+	set(lockQuery, "mutex", 1, "mutex_is_locked")
+	set(lockQuery, "spin", 1, "spin_is_locked", "raw_spin_is_locked")
+	set(lockQuery, "sem", 1, "rwsem_is_locked")
 	return t
 }
 
@@ -217,6 +236,8 @@ func lockTableFor(root string) *lockTable {
 			op.kind = lockTry
 		case "release-all":
 			op.kind = lockReleaseAll
+		case "assert":
+			op.kind = lockAssert
 		default:
 			continue
 		}
@@ -317,9 +338,28 @@ func lockExpr(arg string) string {
 }
 
 // lockName は種類と式から、表示に使うロックの名前を作る（`&sk->sk_lock (spin)`、`rcu`）。
+// 持っていると言い切った（lockdep_assert_held）ロックの種類は頭に = が付いていて、
+// `&zone->lock (asserted)`、`lock (LWLock, asserted)` と書く。
 func lockName(class, expr string) string {
+	if c, ok := strings.CutPrefix(class, lkAssertMark); ok {
+		switch {
+		case c == "":
+			class = "asserted"
+		case expr == "":
+			return c + " (asserted)"
+		default:
+			class = c + ", asserted"
+		}
+	}
 	if expr == "" {
 		return class
 	}
 	return expr + " (" + class + ")"
 }
+
+// lkAssertMark は、持っていると言い切った（取ったのを見たのではない）ロックの種類の頭の印。
+const lkAssertMark = "="
+
+// reLkAssertWrap は、持っているかを返す呼び出し（LWLockHeldByMe）を、持っていると言い切る
+// 形で包んだ文の頭（`Assert(`、`WARN_ON(!`）。
+var reLkAssertWrap = regexp.MustCompile(`^(?:(?:Assert|AssertState|AssertArg|lockdep_assert)\(+|(?:WARN_ON|WARN_ON_ONCE|WARN|BUG_ON|RCU_LOCKDEP_WARN)\(+!\(*)$`)

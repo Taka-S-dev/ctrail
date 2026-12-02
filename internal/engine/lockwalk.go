@@ -506,6 +506,9 @@ func (w *lkWalker) evalCalls(e lkExpr, in lkSet, inCond, stmt bool) (lkSet, []lk
 	for _, c := range exprCalls(e.text) {
 		line := w.src.line(e.pos + c.pos)
 		op, ok := w.t.lookup(c.name)
+		if ok && op.kind == lockQuery && (inCond || !reLkAssertWrap.MatchString(strings.Join(strings.Fields(e.text[:c.pos]), ""))) {
+			ok = false // 持っているかを調べるだけ（if の条件、値として使う）
+		}
 		if c.name == "guard" {
 			// guard(TYPE)(&lock); は、塊の終わりまでロックを持つ
 			rest := strings.TrimLeft(e.text[c.close+1:], " \t\r\n")
@@ -559,6 +562,21 @@ func (w *lkWalker) evalCalls(e lkExpr, in lkSet, inCond, stmt bool) (lkSet, []lk
 			kind = lockRelease
 		}
 		k := lkKey(op.class, expr)
+		if kind == lockAssert || kind == lockQuery {
+			// 持っていると言い切った: 同じ式のロックをもう持っている道はそのまま、ほかの道では
+			// 「言い切った」印の付いたロックとして持つ
+			ak := lkKey(lkAssertMark+op.class, expr)
+			if len(out) > 0 {
+				w.addOp(e.pos+c.pos, c.name, lockAssert, ak, false, e.text)
+			}
+			out = w.mapSet(out, func(h lkHeld) lkHeld {
+				if heldSame(h, op.class, expr) {
+					return h
+				}
+				return h.add(ak)
+			})
+			continue
+		}
 		if len(out) > 0 {
 			w.addOp(e.pos+c.pos, c.name, kind, k, op.guessed, e.text)
 		}
@@ -573,6 +591,12 @@ func (w *lkWalker) evalCalls(e lkExpr, in lkSet, inCond, stmt bool) (lkSet, []lk
 			out = w.mapSet(out, func(h lkHeld) lkHeld {
 				h2, ok := h.remove(k)
 				if !ok {
+					// 持っていると言い切ったロック（種類が分かっていても、分からなくても）を放す
+					if h2, ok = h.remove(lkKey(lkAssertMark+op.class, expr)); !ok {
+						h2, ok = h.remove(lkKey(lkAssertMark, expr))
+					}
+				}
+				if !ok {
 					lacking++
 				}
 				return h2
@@ -584,7 +608,7 @@ func (w *lkWalker) evalCalls(e lkExpr, in lkSet, inCond, stmt bool) (lkSet, []lk
 			out = w.mapSet(out, func(h lkHeld) lkHeld {
 				var keep lkHeld
 				for _, x := range h {
-					if !strings.HasPrefix(x, op.class+"\x00") {
+					if !strings.HasPrefix(x, op.class+"\x00") && !strings.HasPrefix(x, lkAssertMark+op.class+"\x00") {
 						keep = append(keep, x)
 					}
 				}
@@ -606,6 +630,22 @@ func (w *lkWalker) evalCalls(e lkExpr, in lkSet, inCond, stmt bool) (lkSet, []lk
 		}
 	}
 	return out, tries
+}
+
+// heldSame は、道 h が、式 expr のロックを（どの種類としてでも）もう持っているか。
+// 引数を見ないロック（irq、preempt）は種類で比べる。
+func heldSame(h lkHeld, class, expr string) bool {
+	for _, x := range h {
+		if strings.HasPrefix(x, lkFactMark) {
+			continue
+		}
+		c, e, _ := strings.Cut(x, "\x00")
+		c = strings.TrimPrefix(strings.TrimPrefix(c, "~"), lkAssertMark)
+		if expr != "" && e == expr || expr == "" && e == "" && c == class {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *lkWalker) noteUnheld(line int, k string, lacking, states int, text string) {

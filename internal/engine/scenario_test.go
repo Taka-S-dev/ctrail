@@ -104,6 +104,7 @@ import (
 //	//                                  （空白は落とす。無ければ f:-）
 //	// want locks-unheld NAME = 12      取っていないロックを放している行
 //	// want refs-held NAME = f:l(spin) g:-  --assign --held で、書き込みの行で持っているロック（空白は落とす）
+//	// want callers-asserts NAME = l(asserted)at12  callers --held で、NAME が持っていると言い切るロック（空白は落とす）
 //	// want callers-value NAME N V = f:12  --arg N --value V で残る呼び出し（関数:行）
 //	// want expand EXPR = TEXT          マクロを展開した式（EXPR に " = " は書けない）
 //	// want expand-at FILE:LINE = TEXT  その行の文を展開したもの
@@ -1057,6 +1058,16 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 				h = "-"
 			}
 			rows = append(rows, x.Func+":"+h)
+		}
+		return setString(rows), nil
+	case "callers-asserts":
+		r, err := e.CallersWith(ctx, CallersOptions{Word: arg(0), Depth: 1, Held: true})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, a := range r.Asserts {
+			rows = append(rows, strings.ReplaceAll(a, " ", ""))
 		}
 		return setString(rows), nil
 	case "locks-unheld":

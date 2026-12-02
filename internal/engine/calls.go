@@ -137,6 +137,9 @@ type CallersResult struct {
 	// _locked で終わる（呼ぶ側がロックを持っている決まり）こと
 	Held   bool `json:"held,omitempty"`
 	Locked bool `json:"locked,omitempty"`
+	// Asserts は --held のときの、聞かれた関数が持っていると言い切るロック
+	// （lockdep_assert_held(&l)、Assert(LWLockHeldByMe(l))、__must_hold(&l)。「ロック@行」）
+	Asserts []string `json:"asserts,omitempty"`
 	// Unknown は、聞かれた名前が索引のどこにも定義されていないこと（「呼び出し元が無い」とは別）
 	Unknown bool `json:"unknown,omitempty"`
 	// Exported は、聞かれた名前を書き出している関数の外の行（`EXPORT_SYMBOL_GPL(f);`）。
@@ -664,6 +667,7 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 	if o.Held {
 		e.noteHeld(ctx, top)
 		res.Held = true
+		res.Asserts = e.assertedLocks(ctx, name)
 	}
 	res.Locked = strings.HasSuffix(name, "_locked")
 	res.CompiledOut = droppedBuilt(ctx)
@@ -739,7 +743,11 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 		}
 		res.Hint = joinWhy(scopeNote, res.Hint)
 	}
-	if o.Held && depth == 1 {
+	if len(res.Asserts) > 0 {
+		res.Hint = joinWhy(name+" asserts that its caller holds "+strings.Join(res.Asserts, ", ")+
+			"; a caller marked none seen takes it higher up (--depth 2) or is worth a look", res.Hint)
+	}
+	if o.Held && depth == 1 && len(res.Asserts) == 0 {
 		for _, n := range top {
 			if n.Func != "" && !n.Table && len(n.Held) == 0 {
 				// 上の段の呼び出し元が持っているロックは、上の段を辿ったときだけ運ぶ

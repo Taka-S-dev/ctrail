@@ -352,8 +352,10 @@ left out of the links. `next:` skips an error-report function entered through a 
   (`START_CRIT_SECTION`) are held states too. Calls to macros and getters are left out of the
   call list unless `--all`. A lock API or another begin/end pair can be added under `"locks"`
   in `.ctrail/config.json` (`"arg": 0` for a pair without an argument). `callers F --held
-  --depth 2` also shows the locks held by the callers above. `refs NAME --held` marks each
-  line with the locks held there. Read the lines before reporting
+  --depth 2` also shows the locks held by the callers above. `lockdep_assert_held(&l)`,
+  `__must_hold(&l)` and `Assert(LWLockHeldByMe(l))` count as held (`asserted`): a caller of such
+  a function with `none seen` either takes the lock higher up or is a finding. `refs NAME
+  --held` marks each line with the locks held there. Read the lines before reporting
   a leaked lock.
 - **`exits`** pairs acquires with releases by name (malloc/free, get/put, open/close, lock
   pairs, `X_new`/`X_free`). A flagged path is a candidate: it is not flagged when it is the

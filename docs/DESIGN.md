@@ -1114,6 +1114,13 @@ Kconfig の `select`・`depends on` は読まない（`.config` に書かれた�
   取って放す形（`if (need) lock(); ... if (need) unlock();`）を持ったままと言わない。その名前に
   代入したら忘れる
 - 戻らない呼び出し（`BUG()`、`elog(ERROR)`）の後ろは道が終わったとみなす
+- 持っていると言い切る呼び出し（`lockdep_assert_held(&l)` とその仲間、`assert_spin_locked`）と、
+  宣言の `__must_hold(&l)`・`__releases(&l)` は、そこから先でそのロックを持っている証として
+  読む（種類の頭に印を付け、`(asserted)` と出す）。持っているかを返すだけの呼び出し
+  （`LWLockHeldByMe`、`lockdep_is_held`、`mutex_is_locked`）は、`Assert(...)` や `WARN_ON(!...)`
+  で包んだときだけ同じに読み、if の条件では読まない。言い切ったロックを放すのは「取って
+  いないロックを放す」ではなく、持ったまま抜けても印を付けない（呼ぶ側が持っている）。
+  `callers F --held` は F が言い切るロックを hint で言う
 - `refs NAME --held` は、参照の行ごとに、その行で持っているロックを同じ読み方で付ける
   （関数ごとの読みは使い回す）
 

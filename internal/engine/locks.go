@@ -136,6 +136,16 @@ func lockScanNames(code []string, start, end int, t *lockTable) *lkScan {
 	body, n := p.parseBlock(open + 1)
 	w.scopes = append(w.scopes, nil)
 	out := lkSet{nil} // 入口では何も持っていない
+	// 宣言に書いた決まり（`__must_hold(&l)`、`__releases(&l)`）のロックは、入口で持っている
+	var entry lkHeld
+	for _, m := range reLkMustHold.FindAllStringSubmatchIndex(src.s[:open], -1) {
+		k := lkKey(lkAssertMark, lockExpr(src.s[m[4]:m[5]]))
+		w.addOp(m[0], src.s[m[2]:m[3]], lockAssert, k, false, src.s[m[0]:m[1]])
+		entry = entry.add(k)
+	}
+	if entry != nil {
+		out = lkSet{entry}
+	}
 	for _, s := range body {
 		out = w.exec(s, out)
 	}
@@ -144,14 +154,18 @@ func lockScanNames(code []string, start, end int, t *lockTable) *lkScan {
 	return &lkScan{w: w}
 }
 
+// reLkMustHold は宣言に書く、入口でロックを持っている決まり（sparse の注釈）。
+var reLkMustHold = regexp.MustCompile(`\b(__must_hold|__releases)\s*\(\s*([^()]*(?:\([^()]*\))?[^()]*?)\s*\)`)
+
 // heldNames は持ち方の集合を、ロックの名前の一覧にする（一部の道でだけなら末尾に ?）。
-// scoped は guard() のロックも入れるか。
+// scoped は guard() のロックも入れるか。scoped でなければ（持ったまま抜けるかを見るとき）、
+// 持っていると言い切った（呼ぶ側が持っている）ロックも数えない。
 func heldNames(states lkSet, scoped bool) []string {
 	count := map[string]int{}
 	for _, h := range states {
 		seen := map[string]bool{}
 		for _, k := range h {
-			if seen[k] || !scoped && strings.HasPrefix(k, "~") || strings.HasPrefix(k, lkFactMark) {
+			if seen[k] || !scoped && (strings.HasPrefix(k, "~") || strings.HasPrefix(k, lkAssertMark)) || strings.HasPrefix(k, lkFactMark) {
 				continue
 			}
 			seen[k] = true
@@ -292,6 +306,21 @@ func (e *Engine) LocksWith(ctx context.Context, o LocksOptions) (LocksResult, er
 	}
 	r.Hint = strings.Join(hints, "; ")
 	return r, nil
+}
+
+// assertedLocks は関数 name が持っていると言い切るロック（「名前 at 行」）。読めなければ空。
+func (e *Engine) assertedLocks(ctx context.Context, name string) []string {
+	r, err := e.LocksWith(ctx, LocksOptions{Word: name})
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, op := range r.Ops {
+		if op.Op == "assert" {
+			out = append(out, op.Lock+" at "+strconv.Itoa(op.Line))
+		}
+	}
+	return out
 }
 
 // reLockGetter は値を読むだけの名前の形（BufferGetPage、PageIsAllVisible、ItemPointerEquals）。
