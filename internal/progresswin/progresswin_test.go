@@ -3,6 +3,7 @@ package progresswin
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,13 @@ func TestFallbackDoesNotUseAShell(t *testing.T) {
 		base := strings.ToLower(filepath.Base(c.Path))
 		if base == "cmd.exe" || base == "cmd" || base == "sh" || base == "bash" || base == "powershell.exe" {
 			t.Fatalf("window opened through a shell: %v", c.Args)
+		}
+		if runtime.GOOS == "darwin" {
+			// Terminal は sh の 1 行を受け取るので、ルートは ' で囲んで 1 語として入る
+			if !strings.Contains(c.Args[2], appleQuote(shellJoin([]string{root}))) {
+				t.Fatalf("root not quoted as one word: %v", c.Args)
+			}
+			continue
 		}
 		if c.Args[len(c.Args)-1] != root {
 			t.Fatalf("root not passed as one argument: %v", c.Args)
