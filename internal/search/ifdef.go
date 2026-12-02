@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"container/list"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -30,6 +31,8 @@ func ExtractIfdefStack(filePath string, matchLine int) ([]model.IfdefFrame, erro
 // extractStack は行スライスとマッチ行番号（1始まり）からスタックを計算する。
 func extractStack(lines []string, matchLine int) []model.IfdefFrame {
 	var stack []model.IfdefFrame
+	// branches は stack の段ごとの、それまでの枝の条件（#if / #elif の、入る条件の形）
+	var branches [][]string
 
 	limit := matchLine - 1
 	if limit > len(lines) {
@@ -59,6 +62,7 @@ func extractStack(lines []string, matchLine int) []model.IfdefFrame {
 				Condition: cond,
 				Active:    true,
 			})
+			branches = append(branches, []string{cond})
 
 		case hasWord(body, "ifndef"):
 			cond := wordAfter(body, "ifndef")
@@ -68,6 +72,7 @@ func extractStack(lines []string, matchLine int) []model.IfdefFrame {
 				Condition: cond,
 				Active:    true,
 			})
+			branches = append(branches, []string{"!" + cond})
 
 		case hasWord(body, "if") && !hasWord(body, "ifdef") && !hasWord(body, "ifndef"):
 			cond := wordAfter(body, "if")
@@ -77,6 +82,7 @@ func extractStack(lines []string, matchLine int) []model.IfdefFrame {
 				Condition: cond,
 				Active:    true,
 			})
+			branches = append(branches, []string{cond})
 
 		case hasWord(body, "elif"):
 			cond := wordAfter(body, "elif")
@@ -87,6 +93,7 @@ func extractStack(lines []string, matchLine int) []model.IfdefFrame {
 					Condition: cond,
 					Active:    true,
 				}
+				branches[len(branches)-1] = append(branches[len(branches)-1], cond)
 			}
 
 		case body == "else":
@@ -97,17 +104,48 @@ func extractStack(lines []string, matchLine int) []model.IfdefFrame {
 					Directive: "else",
 					Condition: top.Condition,
 					Active:    !top.Active,
+					Taken:     elseTaken(branches[len(branches)-1]),
 				}
 			}
 
 		case hasWord(body, "endif"):
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
+				branches = branches[:len(branches)-1]
 			}
 		}
 	}
 
 	return stack
+}
+
+// elseTaken は #else の枝に入る条件: それまでの枝の条件をすべて否定して && でつなぐ。
+func elseTaken(prev []string) string {
+	var parts []string
+	for _, c := range prev {
+		parts = append(parts, NegateCond(c))
+	}
+	return strings.Join(parts, " && ")
+}
+
+var (
+	reCondIdent   = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+	reCondDefined = regexp.MustCompile(`^defined\s*(?:\(\s*[A-Za-z_]\w*\s*\)|\s[A-Za-z_]\w*)$`)
+)
+
+// NegateCond は #if の条件（X、!X、defined(X)、式）を否定した形にする。
+func NegateCond(c string) string {
+	c = strings.Join(strings.Fields(c), " ")
+	if rest, ok := strings.CutPrefix(c, "!"); ok {
+		rest = strings.TrimSpace(rest)
+		if reCondIdent.MatchString(rest) || reCondDefined.MatchString(rest) {
+			return rest
+		}
+	}
+	if reCondIdent.MatchString(c) || reCondDefined.MatchString(c) {
+		return "!" + c
+	}
+	return "!(" + c + ")"
 }
 
 // hasWord は body が指定 word で始まるかチェック（空白または行末が続く）。

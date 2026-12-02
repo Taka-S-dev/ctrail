@@ -114,10 +114,10 @@ func litText(name string, on bool) string {
 }
 
 // condLiterals は条件の並びのうち単純な形（X、!X、defined(X)、!defined(X)。&& でつないだ
-// ものは 1 つずつ）を、名前 → 真であることが要るか、にする。#else・#elif や || を含むものは見ない。
+// ものは 1 つずつ。#else は入る条件で）を、名前 → 真であることが要るか、にする。#elif や || を含むものは見ない。
 func condLiterals(conds []string) map[string]bool {
 	out := map[string]bool{}
-	for _, c := range conds {
+	for _, c := range condParts(conds) {
 		if strings.Contains(c, "||") || strings.HasPrefix(c, "else ") || strings.HasPrefix(c, "elif ") {
 			continue
 		}

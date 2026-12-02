@@ -73,3 +73,19 @@ func TestCachedLinesRereadsSizeChangeWithSameMtime(t *testing.T) {
 		t.Fatalf("size change with preserved mtime returned old content: %v", lines)
 	}
 }
+
+// #else の枝は、入る条件（前の枝をすべて否定したもの）を持つ。
+func TestElseTaken(t *testing.T) {
+	src := []string{
+		"#ifndef X", "a", "#else", "b", "#endif",
+		"#ifdef Y", "#elif defined(Z) && W", "#else", "c", "#endif",
+		"#if !defined(V)", "#else", "d", "#endif",
+	}
+	cases := map[int]string{4: "X", 9: "!Y && !(defined(Z) && W)", 13: "defined(V)"}
+	for line, want := range cases {
+		st := extractStack(src, line)
+		if len(st) != 1 || st[0].Directive != "else" || st[0].Taken != want {
+			t.Errorf("line %d: got %+v, want taken %q", line, st, want)
+		}
+	}
+}

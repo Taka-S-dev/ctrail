@@ -291,7 +291,7 @@ func (lc *layoutConds) of(b *search.StructBody, line int) []string {
 // notCounted は #else / #elif の枝のメンバー（配置では、各 #if の最初の枝を生きているとみなす）。
 func (lc *layoutConds) notCounted(b *search.StructBody, m search.BodyMember) bool {
 	for _, c := range lc.of(b, m.Line) {
-		if strings.HasPrefix(c, "else of ") || strings.HasPrefix(c, "elif ") {
+		if strings.HasSuffix(c, elseMark) || strings.HasPrefix(c, "else of ") || strings.HasPrefix(c, "elif ") {
 			return true
 		}
 	}

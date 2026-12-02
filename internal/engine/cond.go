@@ -81,9 +81,33 @@ func condLabel(f model.IfdefFrame) string {
 	case "elif":
 		return "elif " + c
 	case "else":
+		// #else は、入る条件を書く（#ifndef X の #else は X）。"else of X" は X が
+		// 偽のときと読めてしまう
+		if f.Taken != "" {
+			return f.Taken + elseMark
+		}
 		return "else of " + c
 	}
 	return c
+}
+
+// elseMark は #else の枝の条件の後ろに付ける印。
+const elseMark = " (else)"
+
+// condParts は条件の並びを、単純な形を見るための部品に分ける（#else の印を外し、
+// #else の条件 !A && !B は 1 つずつにする）。
+func condParts(conds []string) []string {
+	var out []string
+	for _, c := range conds {
+		if t, ok := strings.CutSuffix(c, elseMark); ok {
+			for _, p := range strings.Split(t, " && ") {
+				out = append(out, strings.TrimSpace(p))
+			}
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // reFlag は条件の中のフラグの名前（defined(X)、#ifdef X、X == 1 の X）。
@@ -332,7 +356,7 @@ var reSimpleCond = regexp.MustCompile(`^(!?)\s*(?:defined\s*\(\s*([A-Za-z_]\w*)\
 // likely は条件の並びの見込みを返す。定義されないフラグは偽とみなす。
 func likely(conds []string, unset map[string]bool) string {
 	all := true
-	for _, c := range conds {
+	for _, c := range condParts(conds) {
 		m := reSimpleCond.FindStringSubmatch(strings.TrimSpace(c))
 		if m == nil {
 			all = false

@@ -7,6 +7,9 @@ type IfdefFrame struct {
 	Directive string `json:"directive"`
 	Condition string `json:"condition"`
 	Active    bool   `json:"active"`
+	// Taken は #else の枝に入る条件（前の枝の条件をすべて否定したもの。#ifndef X の
+	// #else なら X、#if A ... #elif B の #else なら !A && !B）。#else 以外では空
+	Taken string `json:"taken,omitempty"`
 }
 
 // Match は ripgrep の1件のマッチ結果。

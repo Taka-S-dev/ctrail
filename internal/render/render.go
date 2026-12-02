@@ -1374,6 +1374,11 @@ func Ifdef(r engine.IfdefResult) string {
 		if r.Profile != nil && i < len(r.Profile.Frames) {
 			st = "  -> " + r.Profile.Frames[i]
 		}
+		if f.Directive == "else" && f.Taken != "" {
+			// #else の後ろに #if の条件をそのまま書くと、その条件のときと読めてしまう
+			b.line("  %d  #else (taken when %s)%s", f.Line, f.Taken, st)
+			continue
+		}
 		b.line("  %d  #%s %s%s", f.Line, f.Directive, f.Condition, st)
 	}
 	tail()
