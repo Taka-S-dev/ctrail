@@ -76,9 +76,11 @@ type DiffImpactResult struct {
 	// Deleted は差分が消したファイル。起点は消した行から拾った名前で、本体はもうツリーに無い
 	Deleted []string `json:"deleted,omitempty"`
 	// Renamed は名前を変えたファイル（"旧 -> 新"）。旧い名前で #include していた所が壊れる
-	Renamed   []string `json:"renamed,omitempty"`
-	Truncated bool     `json:"truncated,omitempty"`
-	Hint      string   `json:"hint,omitempty"`
+	Renamed []string `json:"renamed,omitempty"`
+	// TableNotes は起点の関数が入っている表について辿らなかったもの（impact と同じ。表ごとに 1 つ）
+	TableNotes []TableNote `json:"table_notes,omitempty"`
+	Truncated  bool        `json:"truncated,omitempty"`
+	Hint       string      `json:"hint,omitempty"`
 }
 
 // fileChange は差分の1ファイル分: 今のファイルの、変わった行と消した行の位置。
@@ -399,8 +401,15 @@ func (e *Engine) DiffImpact(ctx context.Context, o DiffImpactOptions) (DiffImpac
 	// 起点ごとの段を（関数, ファイル）でまとめる。一番近い段の行を残し、同じ段から
 	// 届いたものは、すぐ下の名前を足す
 	merged := map[string]*DiffFunc{}
+	seenNote := map[string]bool{}
 	for i, r := range results {
 		res.Truncated = res.Truncated || r.Truncated
+		for _, n := range r.TableNotes {
+			if !seenNote[n.Table+"@"+n.File] {
+				seenNote[n.Table+"@"+n.File] = true
+				res.TableNotes = append(res.TableNotes, n)
+			}
+		}
 		seed := res.Seeds[i].Name
 		for _, lv := range r.Levels {
 			for _, f := range lv.Funcs {

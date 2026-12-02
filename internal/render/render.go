@@ -1239,6 +1239,7 @@ func Impact(r engine.ImpactResult) string {
 	if r.MemberUnsure > 0 {
 		b.line("not followed: %d call(s) through a table member whose receiver type could not be read (they may reach the table)", r.MemberUnsure)
 	}
+	tableNotes(&b, r.TableNotes)
 	if len(r.Registrations) > 0 {
 		b.line("passed through function pointers (callers through them are not followed):")
 		for _, g := range r.Registrations {
@@ -2115,6 +2116,7 @@ func DiffImpact(r engine.DiffImpactResult) string {
 		}
 		b.line("header %s is included by %d file(s), %d of them source files%s", h.Header, h.Files, h.Sources, capped)
 	}
+	tableNotes(&b, r.TableNotes)
 	if len(r.ByDir) > 0 {
 		var parts []string
 		for _, d := range r.ByDir {
@@ -2860,4 +2862,39 @@ func Exits(r engine.ExitsResult) string {
 	}
 	b.hint(r.Hint)
 	return b.String()
+}
+
+// tableNotes は impact が関数の入った表について辿らなかったもの（別のメンバーを通す使用、
+// 名前だけの使用）と、呼ぶ所が無かったメンバーを書く。
+func tableNotes(b *buf, notes []engine.TableNote) {
+	for _, n := range notes {
+		members := make([]string, len(n.Members))
+		for i, m := range n.Members {
+			members[i] = "." + m[strings.LastIndex(m, ".")+1:]
+		}
+		at := n.File
+		if n.Line > 0 {
+			at = loc(n.File, n.Line)
+		}
+		for _, m := range n.NoCalls {
+			b.line("[called through %s: no call site in the tree] table %s %s holds it; the caller is outside the tree, or calls through a copy of the pointer kept elsewhere", m, n.Table, at)
+		}
+		var skipped []string
+		if n.OtherMembers > 0 {
+			skipped = append(skipped, fmt.Sprintf("%d use(s) through other members", n.OtherMembers))
+		}
+		if n.Other > 0 {
+			skipped = append(skipped, fmt.Sprintf("%d use(s) of the table itself (address, compare, size, passed on; calls through it are found by member type)", n.Other))
+		}
+		if len(skipped) == 0 {
+			continue
+		}
+		b.line("table %s %s: followed only calls through %s; not followed: %s", n.Table, at, strings.Join(members, ", "), strings.Join(skipped, ", "))
+		for _, s := range n.OtherAt {
+			b.line("  %s", clip(s, 140))
+		}
+		if n.Other > len(n.OtherAt) {
+			b.more(len(n.OtherAt), n.Other)
+		}
+	}
 }

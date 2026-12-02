@@ -76,6 +76,8 @@ import (
 //	// want refs-engine NAME DIR = engine:n  --dir で絞った参照の、答えた側と件数
 //	// want impact-how NAME = f:how      3 段目までの関数と、Via との関係（空白は -）
 //	// want impact-regs NAME = a b      辿っていない関数ポインタへの登録の名前の集合
+//	// want impact-tables NAME = t:m:members=2:other=1:nocalls=s.m  関数の入った表ごとの、入っているメンバーと
+//	//                                  辿らなかった使用（別のメンバー・名前だけ）、呼ぶ所の無いメンバー
 //	// want includers FILE DEPTH = a b  取り込んでいるファイル（全段）の集合
 //	// want includers-sources FILE DEPTH = a.c  --sources で残る翻訳単位（DEPTH 0 は辿り切る）
 //	// want includers-more FILE DEPTH = n  段の上限で止めたとき、次の段で新しく見つかる数
@@ -476,6 +478,32 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 				}
 				rows = append(rows, f.Func+":"+strings.ReplaceAll(how, " ", "-"))
 			}
+		}
+		return setString(rows), nil
+	case "impact-tables":
+		r, err := e.Impact(ctx, ImpactOptions{Word: arg(0), Depth: 3})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, n := range r.TableNotes {
+			row := n.Table + ":"
+			for i, m := range n.Members {
+				if i > 0 {
+					row += ","
+				}
+				row += m[strings.LastIndex(m, ".")+1:]
+			}
+			if n.OtherMembers > 0 {
+				row += ":members=" + strconv.Itoa(n.OtherMembers)
+			}
+			if n.Other > 0 {
+				row += ":other=" + strconv.Itoa(n.Other)
+			}
+			if len(n.NoCalls) > 0 {
+				row += ":nocalls=" + strings.Join(n.NoCalls, ",")
+			}
+			rows = append(rows, row)
 		}
 		return setString(rows), nil
 	case "impact-regs":

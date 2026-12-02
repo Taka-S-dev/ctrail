@@ -239,6 +239,9 @@ left out of the links.
    and `#if` markers above.
 3. A function in a pointer table is followed through the table's member to the code calling
    through it, for every member that holds it; the table does not take a level of its own.
+   Uses of the table through other members, or of the table itself (`&ops` compared or
+   stored), are not walked; a `table ...: not followed` line counts them, and
+   `[called through .m: no call site in the tree]` means the caller is outside the tree.
    `impact --diff` walks the same way from each change, and each row names its parent. `[called only through pointers]` marks a function with no direct callers.
 4. `entries` are functions nothing calls within reach: public API, callbacks or `main`.
 5. For a header, a macro or a struct layout, `includers FILE` gives the source files that

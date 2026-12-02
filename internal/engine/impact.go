@@ -94,8 +94,33 @@ type ImpactResult struct {
 	// CompiledOut はビルドの設定で切れているとして落とした行の数（only-built）
 	CompiledOut int `json:"compiled_out,omitempty"`
 	// MemberUnsure は表のメンバーを通す呼び出しのうち、受け手の型が読めずに辿らなかった数
-	MemberUnsure int    `json:"member_unsure,omitempty"`
-	Hint         string `json:"hint,omitempty"`
+	MemberUnsure int `json:"member_unsure,omitempty"`
+	// TableNotes は、関数が入っている表について、辿らなかった使用と、呼ぶ所が無かった
+	// メンバー（表ごと）
+	TableNotes []TableNote `json:"table_notes,omitempty"`
+	Hint       string      `json:"hint,omitempty"`
+}
+
+// TableNote は、関数の入っている表 1 つについて、impact が辿らなかったもの。
+//
+// 表の要素（`smgrsw[i].smgr_exists(...)`）を通して呼ぶ所のうち、関数の入っていない
+// メンバーを呼ぶものは関数に届かないので辿らない。表の名前だけの使用（アドレスを取る、
+// 比べる、要素数を数える、渡す）も呼び出しではない。その先でメンバーを通して呼ぶ所は、
+// メンバーの型で探している（membercall.go）。黙って落とさず、数と場所を残す。
+type TableNote struct {
+	Table string `json:"table"`
+	File  string `json:"file"`
+	Line  int    `json:"line,omitempty"`
+	// Members は関数が入っているメンバー（"struct.member"）。この呼び出しだけを辿った
+	Members []string `json:"members"`
+	// OtherMembers は表の別のメンバーを通す使用の数（関数に届かない）
+	OtherMembers int `json:"other_members,omitempty"`
+	// Other は表の名前だけの使用の数。OtherAt はその場所（上限まで）
+	Other   int      `json:"other,omitempty"`
+	OtherAt []string `json:"other_at,omitempty"`
+	// NoCalls は、ツリーのどこにもそのメンバーを通して呼ぶ所が無かったメンバー。
+	// 呼ぶ所はツリーの外か、型の読めない受け手から（MemberUnsure）
+	NoCalls []string `json:"no_calls,omitempty"`
 }
 
 // Impact は名前を変えたときに影響が届きうる関数を、段ごとに並べる。
@@ -336,6 +361,7 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 	for _, n := range tw.unsure {
 		res.MemberUnsure += n
 	}
+	res.TableNotes = tw.tableNotes()
 
 	// 入口と、ディレクトリごとの数
 	dirs := map[string]int{}
@@ -367,7 +393,7 @@ func (e *Engine) Impact(ctx context.Context, o ImpactOptions) (ImpactResult, err
 		}
 		res.Hint = "stopped early (" + stopped + "), so this is a lower bound; narrow with --dir, lower --depth or raise --limit"
 	case len(res.Registrations) > 0 || res.Tables() > 0:
-		res.Hint = "some uses go through function pointers; a table that holds the function is followed by its name, but calls through a copy of the pointer are not visible, so check those places by hand"
+		res.Hint = "some uses go through function pointers; a table that holds the function is followed through calls to the member that holds it (found by member type), but calls through a copy of the pointer kept elsewhere are not visible, so check those places by hand"
 	case len(def.Hits) == 0:
 		res.Hint = "no definition found; the callers were looked up by name only. " + def.Hint
 	}
@@ -449,6 +475,10 @@ type tableWalk struct {
 	members map[memberKey]memberLookup
 	// unsure は受け手の型が読めなかった呼び出しの数（型とメンバーごと。表を問わず同じ数）
 	unsure map[Slot]int
+	// held は表（名前@ファイル）ごとの、関数が入っているメンバー。notes は辿らなかったものの控え
+	held  map[string]map[string]bool
+	notes map[string]*TableNote
+	order []string
 
 	truncated bool
 	dropped   int
@@ -475,7 +505,8 @@ const tableWalkRounds = 4
 
 func newTableWalk(e *Engine, dir string, visited map[string]bool, addReg func(string, search.CallSite)) *tableWalk {
 	return &tableWalk{e: e, dir: dir, visited: visited, addReg: addReg,
-		named: map[string]bool{}, slotDone: map[string]bool{}, members: map[memberKey]memberLookup{}, unsure: map[Slot]int{}}
+		named: map[string]bool{}, slotDone: map[string]bool{}, members: map[memberKey]memberLookup{}, unsure: map[Slot]int{},
+		held: map[string]map[string]bool{}, notes: map[string]*TableNote{}}
 }
 
 // fromSites は呼び出し元の一覧から、まだ見ていない関数を1段分にする。
@@ -504,6 +535,7 @@ func (w *tableWalk) fromSites(via string, sites []search.CallSite, viaTable bool
 				if slot, ok := e.tableSlot(s.File, s.Line, l, via); ok {
 					slots = append(slots, slot)
 					w.pending = append(w.pending, tableSlotHit{table: s.Func, file: e.Rel(s.File), slot: slot})
+					w.hold(s.Func, e.Rel(s.File), s.Line, slot)
 				}
 			}
 		}
@@ -603,11 +635,16 @@ func (w *tableWalk) expand(ctx context.Context, level []ImpactFunc) []ImpactFunc
 				}
 				w.truncated = w.truncated || r.truncated
 				w.dropped += r.dropped
-				level = append(level, w.fromSites(j.table.Func, r.sites, true)...)
+				level = append(level, w.fromTableUses(j.table, r.sites)...)
 				continue
 			}
 			m := w.members[memberKey{j.hit.slot, j.hit.table}]
 			w.unsure[j.hit.slot] = m.unsure
+			if len(m.sites) == 0 && m.unsure == 0 {
+				if n := w.notes[j.hit.table+"@"+j.hit.file]; n != nil && !hasString(n.NoCalls, j.hit.slot.Struct+"."+j.hit.slot.Member) {
+					n.NoCalls = append(n.NoCalls, j.hit.slot.Struct+"."+j.hit.slot.Member)
+				}
+			}
 			// メンバーの検索は表を問わないので、受け手が別の表そのものなら外してある
 			// （memberCallSites）。表の名前を via にして、どのメンバーかを How に書く
 			for _, g := range w.fromSites(j.hit.table, m.sites, true) {
