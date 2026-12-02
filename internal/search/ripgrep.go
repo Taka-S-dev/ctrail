@@ -127,6 +127,18 @@ func (l *limitedBuffer) String() string {
 	return string(l.b)
 }
 
+// ErrNoRipgrep は rg を起動できない（入っていない、PATH に無い）こと。答えの一部だけを
+// 「全部」として返さないよう、rg が要る問いはこのエラーで終わる。
+var ErrNoRipgrep = errors.New("ripgrep (rg) is not installed or not on PATH; this question needs it (install it: scoop install ripgrep, apt install ripgrep, brew install ripgrep)")
+
+// rgStartError は rg を起動できなかった誤りを直す。見つからないなら ErrNoRipgrep。
+func rgStartError(err error) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return ErrNoRipgrep
+	}
+	return fmt.Errorf("rg start failed: %w", err)
+}
+
 // rgExitError は rg の終了を結果に直す。終了コード 1 は「一致なし」で正常。
 // それ以外（2 = 不正なパターン・読めないパスなど）は stderr を添えた失敗。
 func rgExitError(err error, stderr *limitedBuffer) error {
@@ -136,6 +148,9 @@ func rgExitError(err error, stderr *limitedBuffer) error {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 		return nil
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return ErrNoRipgrep
 	}
 	if msg := strings.TrimSpace(stderr.String()); msg != "" {
 		return fmt.Errorf("rg failed: %w: %s", err, msg)
@@ -496,7 +511,7 @@ func SearchStream(ctx context.Context, opts Options, callback func(model.Match) 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("rg start failed: %w", err)
+		return rgStartError(err)
 	}
 
 	const chanBuf = 512

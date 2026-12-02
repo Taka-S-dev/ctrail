@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -850,6 +851,9 @@ func ctagsFindRipgrep(ctx context.Context, word, tagsPath, dir string) ([]DefHit
 		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
 			slog.Debug("ctags-find result", "word", word, "hits", 0, "engine", "rg")
 			return []DefHit{}, nil
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, ErrNoRipgrep
 		}
 		return nil, err
 	}

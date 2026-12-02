@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,7 +205,11 @@ func buildHeaderSuffixIndex(ctx context.Context, dir string) (idx headerSuffixIn
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	complete = true
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); errors.Is(err, exec.ErrNotFound) {
+		// rg が無ければ自分で歩く。空の表を返すと <...> の #include が 1 つも解けず、
+		// includes や cycles --includes が「無い」と言い切ってしまう
+		return walkHeaderSuffixIndex(dir), true
+	} else if err != nil {
 		// 1 は「ファイルが無い」。2 は読めないファイルがあっただけでも返るので、一覧は使う
 		var exitErr *exec.ExitError
 		complete = errors.As(err, &exitErr) && ctx.Err() == nil
@@ -221,6 +226,21 @@ func buildHeaderSuffixIndex(ctx context.Context, dir string) (idx headerSuffixIn
 		rels = append(rels, filepath.ToSlash(relPath))
 	}
 	return newHeaderSuffixIndex(rels), complete
+}
+
+// walkHeaderSuffixIndex は rg を使わずにヘッダーを集めて表を作る（rg が無いとき）。
+// 飛ばすフォルダは索引の鮮度を見るときと同じ（隠しフォルダ、除外、大きな依存物）。
+func walkHeaderSuffixIndex(dir string) headerSuffixIndex {
+	var rels []string
+	WalkTreeFiles(dir, func(path string, _ fs.DirEntry) bool {
+		if k := KindOf(path); (k == KindHeader || k == KindFragment) && !IsExcluded(path) {
+			if rel, err := filepath.Rel(dir, path); err == nil {
+				rels = append(rels, filepath.ToSlash(rel))
+			}
+		}
+		return true
+	})
+	return newHeaderSuffixIndex(rels)
 }
 
 // newHeaderSuffixIndex は相対パスの一覧から表を作る。rg の出力順に依らないよう並べてから入れる。

@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -149,6 +152,14 @@ func readIncludeDirectives(ctx context.Context, root string, globs []string, nee
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if errors.Is(err, exec.ErrNotFound) {
+			// rg が無ければ自分でツリーを歩いて同じファイルを選ぶ
+			files := walkFilesContaining(root, globs, needle)
+			if len(files) == 0 {
+				return nil, errNoIncludeFiles
+			}
+			return scanIncludeFiles(files), nil
+		}
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
 			return nil, fmt.Errorf("rg: %v\n%s", err, stderr.String())
@@ -165,8 +176,41 @@ func readIncludeDirectives(ctx context.Context, root string, globs []string, nee
 			return nil, fmt.Errorf("rg: %v\n%s", err, stderr.String())
 		}
 	}
-	files := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	return scanIncludeFiles(strings.Split(strings.TrimSpace(stdout.String()), "\n")), nil
+}
 
+// walkFilesContaining は rg を使わずに、root の下で globs（*.c のような名前の形、大文字小文字を
+// 問わない。! で始まるものは外す）に当たり、needle を含むファイルを集める。
+func walkFilesContaining(root string, globs []string, needle string) []string {
+	var files []string
+	WalkTreeFiles(root, func(path string, _ fs.DirEntry) bool {
+		base := strings.ToLower(filepath.Base(path))
+		in := false
+		for _, g := range globs {
+			g = strings.ToLower(g)
+			if neg := strings.TrimPrefix(g, "!"); neg != g {
+				if ok, _ := filepath.Match(neg, base); ok {
+					return true
+				}
+				continue
+			}
+			if ok, _ := filepath.Match(g, base); ok {
+				in = true
+			}
+		}
+		if !in || IsExcluded(path) {
+			return true
+		}
+		if b, err := os.ReadFile(path); err == nil && bytes.Contains(b, []byte(needle)) {
+			files = append(files, path)
+		}
+		return true
+	})
+	return files
+}
+
+// scanIncludeFiles はファイルごとに #include を読む。キーは渡したパス。
+func scanIncludeFiles(files []string) map[string][]includeDirective {
 	out := make(map[string][]includeDirective, len(files))
 	var mu sync.Mutex
 	work := make(chan string)
@@ -194,5 +238,5 @@ func readIncludeDirectives(ctx context.Context, root string, globs []string, nee
 	}
 	close(work)
 	wg.Wait()
-	return out, nil
+	return out
 }

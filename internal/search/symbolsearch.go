@@ -63,7 +63,7 @@ func CtagsSearchSymbolNames(ctx context.Context, pattern, dir, kind string, case
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
 		}
-		return nil, false, fmt.Errorf("rg start failed: %w", err)
+		return nil, false, rgStartError(err)
 	}
 
 	scanner := bufio.NewScanner(stdout)
