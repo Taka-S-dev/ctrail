@@ -51,8 +51,11 @@ import (
 //	// want unused-global-maybe DIR = f:理由の頭の語 g:...  --global で「たぶん」になる関数
 //	// want callers-arg NAME N = v w   呼び出しが N 番目の引数に渡している式の集合
 //	// want callers2 NAME = T>A B       呼び出し元と、その下に付く行（表を通して呼ぶ所など）
+//	// want callers-param NAME = A>F:L:relay  呼び出し元の下に付く、引数を呼ぶ行（重ねて出れば
+//	//                                  その数だけ並ぶ。relay は渡し直した関数、無ければ -）
 //	// want callers-kind NAME [DEPTH] = A:call B:ptr -:reg  呼び出し元（全段。関数の外は -）と行の種類
-//	//                                  （call / ptr / reg / table / through / define / teardown / grammar）
+//	//                                  （call / ptr / reg / table / through / define / teardown / grammar /
+//	//                                  pasted: マクロが ## で名前を作る行）
 //	// want callers-likely NAME = A:off B:-+configure C:-+gap  呼び出し元と、#if の見込み
 //	//                                  （無ければ -）。configure の雛形にある名前なら +configure、
 //	//                                  Kconfig が欠けたツリーで見つからない CONFIG_X なら +gap
@@ -620,6 +623,21 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			}
 		}
 		return setString(rows), nil
+	case "callers-param":
+		r, err := e.Callers(ctx, arg(0), "", "", 1)
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, n := range r.Callers {
+			for _, c := range n.Callers {
+				if c.Param > 0 {
+					rows = append(rows, n.Func+">"+c.Func+":"+strconv.Itoa(c.CallLine)+":"+orDash(c.Relay))
+				}
+			}
+		}
+		sort.Strings(rows) // 重ねて出た行も数える（集合にしない）
+		return strings.Join(rows, " "), nil
 	case "callers-likely":
 		r, err := e.Callers(ctx, arg(0), "", "", 1)
 		if err != nil {
@@ -1491,4 +1509,12 @@ func runProfileCase(e *Engine, c scenarioCase) (string, error) {
 		names = append(names, name)
 	}
 	return r.Profile.State + ":" + strings.Join(names, ","), nil
+}
+
+// orDash は空の値を - にする（want の行は空白で区切るので、空を書けない）。
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }

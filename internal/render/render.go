@@ -650,6 +650,8 @@ func Callers(r engine.CallersResult) string {
 				stop = "  [pointer table]"
 			case n.Through != "":
 				stop = "  [calls through " + n.Through + "]"
+			case n.Param > 0 && n.Relay != "":
+				stop = fmt.Sprintf("  [calls it through a parameter; handed on by %s]", n.Relay)
 			case n.Param > 0:
 				stop = fmt.Sprintf("  [calls it through parameter #%d]", n.Param)
 			case n.ViaMacro != "":

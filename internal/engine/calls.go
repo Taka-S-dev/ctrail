@@ -35,6 +35,9 @@ type CallerNode struct {
 	// Param は、関数を引数として受け取り、その引数を呼んでいる行であること（コールバック）。
 	// 何番目の引数か（1 始まり）
 	Param int `json:"param,omitempty"`
+	// Relay は Param のとき、受け取った関数を呼ばずに渡し直して、この行へ届けた関数
+	// （外側から > でつなぐ）。直接受け取って呼んでいるなら空
+	Relay string `json:"relay,omitempty"`
 	// Arg は --arg N のときの、この呼び出しが N 番目の引数に渡している式
 	Arg string `json:"arg,omitempty"`
 	// ArgValue は Arg をマクロの値まで計算した数（式そのものが数なら空）
@@ -483,7 +486,7 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 					for _, pc := range e.paramCalls(ctx, g, k, n.File) {
 						n.Callers = append(n.Callers, CallerNode{
 							Func: pc.fn, File: pc.file, Line: pc.defLine, CallLine: pc.callLine,
-							Indirect: true, Param: k, Text: pc.text,
+							Indirect: true, Param: k, Relay: pc.relay, Text: pc.text,
 						})
 					}
 				}

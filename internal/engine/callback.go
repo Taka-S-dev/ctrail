@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Taka-S-dev/ctrail/internal/search"
@@ -20,6 +21,8 @@ type paramCall struct {
 	defLine  int
 	callLine int
 	text     string
+	// relay は、受け取った関数を呼ばずに渡し直している関数（外側から > でつなぐ）
+	relay string
 }
 
 var reCallOpen = regexp.MustCompile(`([A-Za-z_]\w*)\s*\(`)
@@ -113,16 +116,32 @@ func (e *Engine) paramCallsDepth(ctx context.Context, fn string, n int, near str
 	if len(out) > 0 || depth >= 2 {
 		return out
 	}
-	// 呼ばずに渡し直している所
+	// 呼ばずに渡し直している所。同じ関数の同じ引数へ何行から渡し直していても、
+	// 先で呼んでいる行は同じなので 1 回だけ追う
+	relayed := map[string]bool{}
 	for i := body; i <= sc.end && i <= len(code); i++ {
-		if g, k, ok := passedAt(code[i-1], pname); ok && g != fn {
-			out = append(out, e.paramCallsDepth(ctx, g, k, def.File, depth+1)...)
-			if len(out) >= 3 {
-				break
-			}
+		g, k, ok := passedAt(code[i-1], pname)
+		if !ok || g == fn || relayed[g+"#"+strconv.Itoa(k)] {
+			continue
+		}
+		relayed[g+"#"+strconv.Itoa(k)] = true
+		for _, pc := range e.paramCallsDepth(ctx, g, k, def.File, depth+1) {
+			pc.relay = joinRelay(fn, pc.relay)
+			out = append(out, pc)
+		}
+		if len(out) >= 3 {
+			break
 		}
 	}
 	return out
+}
+
+// joinRelay は渡し直している関数 fn を、その先の渡し直し rest の前につなぐ。
+func joinRelay(fn, rest string) string {
+	if rest == "" {
+		return fn
+	}
+	return fn + ">" + rest
 }
 
 // paramName は start 行から始まる関数の n 番目の引数の名前（関数ポインタ `int (*cb)(int)`、
