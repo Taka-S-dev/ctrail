@@ -39,6 +39,8 @@ In a Kbuild tree it also reads the Makefiles: `file built only when` lists the
 file depends on, and the answer includes them (rows show
 `[file built only with CONFIG_X (Makefile:LINE)]`). An `unknown (...)` frame, or a note that a
 directory's Makefile is missing or not checked, means that part was not read: say "not
-decided", not "built". In other build systems (autotools, CMake) whole-file conditions are not
+decided", not "built". `profile: active as far as read (not checked: DIR ...)` is also "not
+decided". `--define CONFIG_X=m` (or `=y`, `=n`) is read like the same line in `.config`. With a
+profile, a row whose file condition repeats the row above prints `[file gate as above]`. In other build systems (autotools, CMake) whole-file conditions are not
 read, so `ifdef` only speaks for the `#if` around the line; check the build file yourself
 before saying a file is built.

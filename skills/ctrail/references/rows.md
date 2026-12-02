@@ -79,7 +79,9 @@ by the caller), and each hop is marked `direct call`, `through macro` (also two 
 `ereport` -> `errfinish`), `through pointer ->m` (also a function registered at run time, such
 as a softirq handler), `passes it as a function pointer` (named as an argument, as in
 `INDIRECT_CALL_2(...)` or a hook's okfn), `through G (inlined?)` (G, or `G -> H`, is not in
-the stack) or `NOT SEEN`. A NOT SEEN hop is where to look: a tail call, a callback stored
+the stack) or `NOT SEEN`. A hop marked `registered at run time ... assumed, not matched`
+(a work item or a thread function handed to `INIT_WORK` or `kthread_create`, then called
+through a pointer) is likely, not verified. A NOT SEEN hop is where to look: a tail call, a callback stored
 where the text does not show, or a stack from another build. Frames marked `?` in an oops are
 left out of the links. `next:` names the frame to read first, past an error-report function
 entered through a macro (`ereport` -> `errfinish`).

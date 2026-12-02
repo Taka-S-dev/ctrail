@@ -9,7 +9,9 @@ below. SKILL.md has the short rules; these are the details per topic and per com
   or a pointer variable by name or by position in a table of a known type (including a table
   filled by `#include`-ing a list header under a local `#define`), and through local
   pointers. A pointer copied from another variable, or a table built at run time, is not
-  seen. "No callers" still means "no callers seen", not "unused".
+  seen. "No callers" still means "no callers seen", not "unused". Above a table, `callers`
+  and `impact` walk only the functions that call through the member holding the function;
+  functions using the table through other members are counted in the hint, not listed.
 - **Closing the pointer caveat.** It is a default, not a verdict; close it when you can:
   - a `static` function is callable only from its own file (and from `.c` files joined to it by
     `#include "part.c"`), so those files are the whole search;
@@ -109,7 +111,8 @@ below. SKILL.md has the short rules; these are the details per topic and per com
 - **`logsite`** matches the fixed parts of the text against format strings in the order
   they appear, checking each value against its `%` specifier; it never runs the code. A
   message assembled at run time from several strings can match only in part, or not at all.
-  A level kept in the pasted line (`ERROR:`) ranks sites printing at another level lower.
+  A level kept in the pasted line (`ERROR:`) ranks sites printing at another level lower. A
+  piece pasted from the middle of a format (after a leading `%s:`) matches too.
 - **`value`** needs the ctags index, and `enum` finds fewer enums without it. A member after an
   `#if` that changes the count has no value. Without `--prefix`, `value` matches only
   `#define`s written as a plain number; with it, expressions are computed too. A match is
@@ -156,5 +159,6 @@ below. SKILL.md has the short rules; these are the details per topic and per com
   targets (hop `through ->m`) and lists the ones it did not; run `raises` on a target from that
   list. It reads the more likely callees first and stops at 200 functions or 20 s: an empty
   level is "not seen", not "cannot happen". "unrecognized ..." default branches come last; with
-  `--level ERROR`, sites whose level is a variable stay in.
+  `--level ERROR`, every site of that level is listed and sites whose level is a variable stay
+  in.
 - **`ifdef` and whole files**: see references/build-profiles.md.

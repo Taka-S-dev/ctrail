@@ -28,7 +28,7 @@ prints every flag of one command with an example.
 | What fields does this struct have? | `members TYPE` (declaration order, typedefs followed; `fp` = function pointer) |
 | Offsets / size of a struct, padding | `members TYPE --layout` (`--abi ilp32` or `llp64`); an estimate |
 | What type is `s->method` here? | `typeof FILE:LINE 's->method'` (quote it: `>` is a shell redirect) |
-| What is the value of this flag / constant? | `macro NAME...` |
+| What is the value of this flag / constant? | `macro NAME...` (also constants built with function-like macros such as `BIT(1)`) |
 | What does this macro-heavy line really say? | `expand FILE:LINE` or `expand 'EXPR'` (`--steps`; the `#define` used is marked when there are several) |
 | What values does this enum have? | `enum TYPE` (or `enum MEMBER` for the enum it belongs to) |
 | The log says `state=7`: which constant is that? | `value 7 --prefix TLS_ST_` (`--bits` for a flags value) |
@@ -67,10 +67,15 @@ prints every flag of one command with an example.
 - `--max-chars N` cuts a long answer, keeping the hint lines (0 for no limit, else at least
   300). Through a pipe the CLI cuts text at 24,000 characters unless `--max-chars` or the
   `CTRAIL_MAX_CHARS` environment variable says otherwise; the MCP tools cut at 24,000 by
-  default and take `max_chars` (0 = no limit). A cut answer ends with the left-out rows counted
-  per directory: pass one of them to `--dir` next instead of asking for everything.
+  default and take `max_chars` (0 = no limit, for text, JSON and graphs alike). A cut answer
+  ends with the left-out rows counted per directory: pass one of them to `--dir` next instead
+  of asking for everything. Over MCP, `file`, `diff_file`, `dir`, `scope` and `focus` must be
+  paths under the root.
 - `--group dir` (or `file`, `func`) counts instead of listing: `callers`, `search`, `logsite`;
-  `refs` groups by `value`, `func` or `file`, two levels like `value,func`.
+  `refs` groups by `value`, `func` or `file`, two levels like `value,func`. A plain `callers`
+  list over 1,000 calling functions holds only the first 1,000 by path (the header says
+  "capped ... a sample"); `callers F --group dir` counts every direct call, so use it (or
+  `--dir`/`--glob`) for "which subsystems call F".
 - Depth limits: `callers` and `callees` 1–5 (default 1), `raises` 1–5 (default 2), `impact`
   1–6 (default 3), `path` up to 10 hops (default 4), `includes` up to 6, `includers` walks
   until nothing new appears (up to 30). A larger value is lowered to the limit, and the answer
