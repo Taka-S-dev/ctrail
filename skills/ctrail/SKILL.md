@@ -250,7 +250,8 @@ left out of the links.
 ## How far to trust an answer
 
 - **Calls through function pointers** are followed where the functions are put into a member
-  or a pointer variable by name or by position in a table of a known type, and through local
+  or a pointer variable by name or by position in a table of a known type (including a table
+  filled by `#include`-ing a list header under a local `#define`), and through local
   pointers. A pointer copied from another variable, or a table built at run time, is not
   seen. "No callers" still means "no callers seen", not "unused".
 - **Closing the pointer caveat.** It is a default, not a verdict; close it when you can:

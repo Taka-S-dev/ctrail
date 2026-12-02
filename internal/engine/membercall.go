@@ -65,7 +65,7 @@ func (e *Engine) tableType(absFile string, declLine int) string {
 // tableSlot は、表（declLine 行から始まる初期化子）の callLine 行にある fn が、
 // どの型のどのメンバーに入っているかを返す。`.m = fn` と、位置で並べた要素を読む。
 func (e *Engine) tableSlot(absFile string, declLine, callLine int, fn string) (Slot, bool) {
-	lines, err := search.CachedLines(absFile)
+	lines, err := e.tableLines(absFile)
 	if err != nil || callLine < 1 || callLine > len(lines) {
 		return Slot{}, false
 	}

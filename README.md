@@ -249,7 +249,8 @@ as a tool error, not as an empty answer.
 
 - Calls are found by name in the source, without compiling it. Calls through function
   pointers are followed where the functions are put into a member or a pointer variable by
-  name or by position in a table of a known type, and through local pointers; calls through wrapper macros are
+  name or by position in a table of a known type (also a table filled by `#include`-ing a list header under a
+  local `#define`), and through local pointers; calls through wrapper macros are
   followed two levels deep. A pointer copied from another variable, a table built at run
   time and calls made by token pasting are not seen.
 - Linkage decides which of several same-named functions a call reaches: a static one only

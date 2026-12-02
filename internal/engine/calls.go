@@ -149,7 +149,7 @@ func (e *Engine) callerSites(ctx context.Context, word, dir, glob string) ([]sea
 	if err != nil {
 		return nil, "", false, err
 	}
-	return search.FindRefSites(ctx, search.RefQuery{
+	sites, engine, truncated, err := search.FindRefSites(ctx, search.RefQuery{
 		Word:        word,
 		Root:        e.Root,
 		Scope:       scope,
@@ -158,6 +158,11 @@ func (e *Engine) callerSites(ctx context.Context, word, dir, glob string) ([]sea
 		// これで全部かを見る一覧なので上限は高く取り、触れたら truncated で伝える
 		Limit: 1000,
 	})
+	if err != nil {
+		return sites, engine, truncated, err
+	}
+	// 表の中で取り込む並びのヘッダーの行は、その表の要素（xmacro.go）
+	return e.xmacroSites(ctx, word, sites), engine, truncated, nil
 }
 
 // callerSitesOf は defFile にある name の定義に届く呼び出し元だけを返す（visibility.go）。

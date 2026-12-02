@@ -1761,7 +1761,8 @@ func Targets(r engine.TargetsResult) string {
 		head = "targets of the function pointer " + r.Member
 	}
 	switch {
-	case r.Call != nil && r.Pointer:
+	case r.Call != nil && (r.Pointer || r.Receiver == ""):
+		// 受け手の式が読めない呼び出し（`GetRmgr(id).rm_redo(x)`）は through を書かない
 		head += fmt.Sprintf("  (call %s)", loc(r.Call.File, r.Call.Line))
 	case r.Call != nil:
 		head += fmt.Sprintf("  (call %s through %s)", loc(r.Call.File, r.Call.Line), r.Receiver)

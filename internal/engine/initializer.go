@@ -56,7 +56,7 @@ func (e *Engine) positionalTargets(ctx context.Context, owner, member, scope str
 		if idx < 0 || amb {
 			continue // 近さでも決められない定義の食い違いは、間違った関数を返すより読まない
 		}
-		lines, err := search.CachedLines(m.File)
+		lines, err := e.tableLines(m.File)
 		if err != nil {
 			continue
 		}
@@ -69,7 +69,12 @@ func (e *Engine) positionalTargets(ctx context.Context, owner, member, scope str
 			if !reIdent.MatchString(fn) || fn == "NULL" || fn == "nullptr" {
 				continue
 			}
-			out = append(out, posTarget{fn: fn, at: Loc{File: e.Rel(m.File), Line: v.line}, decl: m.Line})
+			at := Loc{File: e.Rel(m.File), Line: v.line}
+			// 表の中で取り込んだ並びのヘッダーから来た要素は、ヘッダーの行を指す
+			if hl, ok := e.xmacroAt(m.File, v.line, fn); ok {
+				at = hl
+			}
+			out = append(out, posTarget{fn: fn, at: at, decl: m.Line})
 		}
 	}
 	return out, found.Truncated
