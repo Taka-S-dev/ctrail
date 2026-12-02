@@ -967,7 +967,7 @@ func cmdContext(ctx context.Context, c *call) error {
 		if max > 0 {
 			max -= utf8.RuneCountInString(c.indexWarning(r)) + 1
 		}
-		return c.emit(r, func() string { return render.ContextManyFit(r, max) })
+		return c.emit(r, func() string { return c.shortenedTo(render.ContextManyFit(r, max), render.ContextMany(r)) })
 	}
 	r, err := e.Context(ctx, word, file, line)
 	if err != nil {
@@ -979,7 +979,7 @@ func cmdContext(ctx context.Context, c *call) error {
 	if max > 0 {
 		max -= utf8.RuneCountInString(c.indexWarning(r)) + 1
 	}
-	return c.emit(r, func() string { return render.ContextFit(r, max) })
+	return c.emit(r, func() string { return c.shortenedTo(render.ContextFit(r, max), render.Context(r)) })
 }
 
 func cmdUnused(ctx context.Context, c *call) error {

@@ -2289,7 +2289,7 @@ func contextBody(b *buf, r engine.ContextResult, limit bool, room int) {
 	b.line("body:")
 	cut := func(from int) {
 		last := r.Body[len(r.Body)-1].End
-		b.line("      ... lines %d-%d not shown to fit --max-chars (read %s:%d-%d)", from, last, r.Def.File, from, last)
+		b.line("      ... lines %d-%d not shown to fit the size limit (read %s:%d-%d)", from, last, r.Def.File, from, last)
 	}
 	for _, c := range r.Body {
 		if c.Elided {
@@ -2315,7 +2315,7 @@ func contextLists(b *buf, r engine.ContextResult, nCalls, nThrough, nCallers int
 		b.line("calls (worth following, most interesting first):")
 		for i, c := range r.Callees {
 			if i == nCalls {
-				b.line("  ... %d more (--max-chars; `callees %s` lists them)", len(r.Callees)-i, r.Func)
+				b.line("  ... %d more (size limit; `callees %s` lists them)", len(r.Callees)-i, r.Func)
 				break
 			}
 			where := ""
@@ -2339,7 +2339,7 @@ func contextLists(b *buf, r engine.ContextResult, nCalls, nThrough, nCallers int
 		b.line("through function pointers:")
 		for i, h := range r.Through {
 			if i == nThrough {
-				b.line("  ... %d more (--max-chars)", len(r.Through)-i)
+				b.line("  ... %d more (size limit)", len(r.Through)-i)
 				break
 			}
 			to := "targets unknown"
@@ -2357,7 +2357,7 @@ func contextLists(b *buf, r engine.ContextResult, nCalls, nThrough, nCallers int
 		b.line("called by:")
 		for i, n := range r.Callers {
 			if i == nCallers {
-				b.line("  ... %d more (--max-chars; `callers %s` lists them)", len(r.Callers)-i, r.Func)
+				b.line("  ... %d more (size limit; `callers %s` lists them)", len(r.Callers)-i, r.Func)
 				break
 			}
 			name := n.Func

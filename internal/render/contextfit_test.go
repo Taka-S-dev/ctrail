@@ -27,7 +27,7 @@ func TestContextFitShrinksBodyFirst(t *testing.T) {
 	if utf8.RuneCountInString(out) > 2000 {
 		t.Errorf("over the limit: %d", utf8.RuneCountInString(out))
 	}
-	for _, want := range []string{"int big(int x)", "callee_0", "callee_7", "called by:", "caller_0", "caller_4", "not shown to fit --max-chars (read a.c:"} {
+	for _, want := range []string{"int big(int x)", "callee_0", "callee_7", "called by:", "caller_0", "caller_4", "not shown to fit the size limit (read a.c:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}

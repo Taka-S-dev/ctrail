@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -55,5 +56,28 @@ func TestPipeGetsADefaultCap(t *testing.T) {
 	t.Setenv("CTRAIL_MAX_CHARS", "0")
 	if env, _ := runPiped(t, "--root", dir, "read", "big.c:1-3000"); strings.Contains(env, "output cut at") {
 		t.Error("CTRAIL_MAX_CHARS=0 must print everything")
+	}
+}
+
+// context は自分で上限に収める（本体から縮める）。パイプの既定の上限で縮めたときも、
+// ほかのコマンドと同じく stderr で言う
+func TestPipeCapOnContextIsSaid(t *testing.T) {
+	var out, notes bytes.Buffer
+	max, asJSON := PipeMaxChars, false
+	c := &call{name: "context", fs: flag.NewFlagSet("context", flag.ContinueOnError), maxChars: &max, asJSON: &asJSON, implicitMax: true, out: &out, notes: &notes}
+	full := strings.Repeat("a body line\n", 10)
+	if err := c.emit(nil, func() string { return c.shortenedTo(full[:24], full) }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notes.String(), "the default when stdout is a pipe") {
+		t.Errorf("want the cut said on stderr, got %q", notes.String())
+	}
+	var out2, notes2 bytes.Buffer
+	c2 := &call{name: "context", fs: flag.NewFlagSet("context", flag.ContinueOnError), maxChars: &max, asJSON: &asJSON, implicitMax: true, out: &out2, notes: &notes2}
+	if err := c2.emit(nil, func() string { return c2.shortenedTo(full, full) }); err != nil {
+		t.Fatal(err)
+	}
+	if notes2.Len() != 0 {
+		t.Errorf("nothing was cut, but stderr says %q", notes2.String())
 	}
 }

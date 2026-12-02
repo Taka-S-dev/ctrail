@@ -47,7 +47,9 @@ type call struct {
 	// implicitMax は、決めていないので、出力先がパイプのときの既定の上限を使っていること
 	maxSet      bool
 	implicitMax bool
-	out         io.Writer
+	// shortened は、答えが自分で上限に収めて短くなったこと（context）
+	shortened bool
+	out       io.Writer
 	// notes は答えに入れない短い知らせ（パスをどこから読んだか、切ったこと）の出し先。stderr
 	notes io.Writer
 	eng   *engine.Engine
@@ -138,7 +140,7 @@ func (c *call) emit(v any, text func() string) error {
 	}
 	t := text()
 	out := fitWithWarning(t, w, *c.maxChars, c.cutAdvice())
-	if c.implicitMax && utf8.RuneCountInString(out) < utf8.RuneCountInString(t) {
+	if c.implicitMax && (c.shortened || utf8.RuneCountInString(out) < utf8.RuneCountInString(t)) {
 		c.noteImplicitCut()
 	}
 	_, err := io.WriteString(c.out, out)
@@ -165,6 +167,15 @@ func (c *call) clampNote(name string, used int) {
 // シェルからパイプで呼び、長い答えは途中で捨てられるか、ファイルに逃がされて読み直される
 // （MCP の既定と同じ値）。端末とファイルへの出力は切らない。JSON とグラフも切らない。
 const PipeMaxChars = 24000
+
+// shortenedTo は、自分で上限に収める答え（context）が、収める前の full より短くなったかを
+// 覚えて fit を返す（emit は、切ったことを stderr に言うかをこれで決める）。
+func (c *call) shortenedTo(fit, full string) string {
+	if len(fit) < len(full) {
+		c.shortened = true
+	}
+	return fit
+}
 
 // noteImplicitCut は、パイプの既定の上限で切ったことを stderr に言う（grep などに渡して、
 // 答えの中の知らせの行が落ちても、切られたことが分かるように）。
