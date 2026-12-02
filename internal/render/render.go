@@ -572,6 +572,9 @@ func Callers(r engine.CallersResult) string {
 		if r.Unsure > 0 {
 			b.line("%d call(s) through the same member name could not be typed and were left out; `targets` or `search` can check them", r.Unsure)
 		}
+		for _, x := range r.Exported {
+			b.line("exported by %s at %s (not a call; not listed)", x.Macro, loc(x.File, x.Line))
+		}
 	}
 	if len(r.Callers) == 0 && r.Unknown {
 		b.line("%s: no symbol of that name", r.Word)

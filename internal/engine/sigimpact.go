@@ -132,6 +132,11 @@ func (e *Engine) SignatureImpact(ctx context.Context, word, dir string) (SigImpa
 		if err != nil || s.CallLine < 1 || s.CallLine > len(lines) {
 			continue
 		}
+		// 名前を書き出すだけの行（EXPORT_SYMBOL(f);）は、型が変わっても直さない。呼び出しでも
+		// 関数ポインタに入れる所でもない（callers と同じ決まり）
+		if s.Func == "" && (exportMacro(s.Text, name) != "" || exportsOther(s.Text, name)) {
+			continue
+		}
 		code := stripCommentsKeepQuotes(lines[s.CallLine-1])
 		site := SigSite{File: rel, Line: s.CallLine, Func: s.Func, Text: strings.TrimSpace(s.Text)}
 		if m, ok := defineAround(lines, s.CallLine); ok {

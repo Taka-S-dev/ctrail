@@ -134,8 +134,18 @@ type CallersResult struct {
 	Held   bool `json:"held,omitempty"`
 	Locked bool `json:"locked,omitempty"`
 	// Unknown は、聞かれた名前が索引のどこにも定義されていないこと（「呼び出し元が無い」とは別）
-	Unknown bool   `json:"unknown,omitempty"`
-	Hint    string `json:"hint,omitempty"`
+	Unknown bool `json:"unknown,omitempty"`
+	// Exported は、聞かれた名前を書き出している関数の外の行（`EXPORT_SYMBOL_GPL(f);`）。
+	// 呼び出しでも関数ポインタへの登録でもないので、呼び出し元には並べずここに書く
+	Exported []ExportMark `json:"exported,omitempty"`
+	Hint     string       `json:"hint,omitempty"`
+}
+
+// ExportMark は名前を書き出しているマクロの行。
+type ExportMark struct {
+	Macro string `json:"macro"`
+	File  string `json:"file"`
+	Line  int    `json:"line"`
 }
 
 // callersExpandMax と callersTimeBudget は、深さ 2 以上で上へ辿る関数の数と時間の上限。
@@ -155,8 +165,67 @@ func returnsTable(text, table string) bool {
 	return regexp.MustCompile(re).MatchString(strings.TrimSpace(text))
 }
 
-// callerSites は1段ぶんの呼び出し元。
+// callerSites は1段ぶんの呼び出し元。名前を書き出すだけの行（EXPORT_SYMBOL）は外す。
 func (e *Engine) callerSites(ctx context.Context, word, dir, glob string) ([]search.CallSite, string, bool, error) {
+	sites, engine, truncated, err := e.callerSitesRaw(ctx, word, dir, glob)
+	sites, _ = splitExports(sites, word)
+	return sites, engine, truncated, err
+}
+
+// reExportMacro は名前を書き出すマクロの名前（EXPORT_SYMBOL、EXPORT_SYMBOL_GPL、
+// EXPORT_SYMBOL_NS_GPL、EXPORT_IPV6_MOD、__EXPORT_SYMBOL など、EXPORT の語を含むもの）。
+var reExportMacro = regexp.MustCompile(`^(?:[A-Za-z0-9_]*_)?EXPORT(?:_[A-Za-z0-9_]*)?$`)
+
+// reExportLine は関数の外の `MACRO(name[, ...]);` の行。
+var reExportLine = regexp.MustCompile(`^([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*(?:,[^()]*)?\)\s*;?\s*$`)
+
+// splitExports は、関数の外で word を書き出しているだけの行（`EXPORT_SYMBOL(word);`）を
+// 呼び出し元から外し、別に返す。書き出しは呼び出しでも関数ポインタへの登録でもない
+// （登録として数えると、関数ポインタを通る呼び出しを見落としたかのような注意が出る）。
+func splitExports(sites []search.CallSite, word string) ([]search.CallSite, []search.CallSite) {
+	var exp []search.CallSite
+	kept := sites[:0:0]
+	other := false
+	for _, s := range sites {
+		if s.Func == "" && exportsOther(s.Text, word) {
+			// 同じ名前から作る別の記号の書き出し（トレースポイント）。関数の使用ではない
+			other = true
+			continue
+		}
+		if s.Func == "" && exportMacro(s.Text, word) != "" {
+			exp = append(exp, s)
+			continue
+		}
+		kept = append(kept, s)
+	}
+	if len(exp) == 0 && !other {
+		return sites, nil
+	}
+	return kept, exp
+}
+
+// reDerivedExport は、引数の名前から作る別の記号を書き出すマクロ
+// （EXPORT_TRACEPOINT_SYMBOL(kmalloc) は __tracepoint_kmalloc、EXPORT_STATIC_CALL(f) は
+// 呼び出しの鍵を書き出す。kmalloc や f そのものではない）。
+var reDerivedExport = regexp.MustCompile(`TRACEPOINT|STATIC_CALL`)
+
+// exportsOther は text が word から作る別の記号を書き出す行か。
+func exportsOther(text, word string) bool {
+	m := reExportLine.FindStringSubmatch(strings.TrimSpace(text))
+	return m != nil && m[2] == word && reExportMacro.MatchString(m[1]) && reDerivedExport.MatchString(m[1])
+}
+
+// exportMacro は text が word を書き出すマクロの呼び出しなら、そのマクロの名前を返す。
+func exportMacro(text, word string) string {
+	m := reExportLine.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil || m[2] != word || !reExportMacro.MatchString(m[1]) || reDerivedExport.MatchString(m[1]) {
+		return ""
+	}
+	return m[1]
+}
+
+// callerSitesRaw は callerSites の、書き出しの行を外す前。
+func (e *Engine) callerSitesRaw(ctx context.Context, word, dir, glob string) ([]search.CallSite, string, bool, error) {
 	scope, err := e.Dir(dir)
 	if err != nil {
 		return nil, "", false, err
@@ -316,7 +385,14 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 	expand = func(w, wFile string, level int) ([]CallerNode, error) {
 		r, seen := raw[w]
 		if !seen {
-			r.sites, r.engine, r.truncated, r.err = e.callerSites(ctx, w, dir, glob)
+			r.sites, r.engine, r.truncated, r.err = e.callerSitesRaw(ctx, w, dir, glob)
+			var exp []search.CallSite
+			r.sites, exp = splitExports(r.sites, w)
+			if level == 1 {
+				for _, s := range exp {
+					res.Exported = append(res.Exported, ExportMark{Macro: exportMacro(s.Text, w), File: e.Rel(s.File), Line: s.CallLine})
+				}
+			}
 			// 聞かれた名前が関数の外の関数ポインタの変数（フック）なら、呼び出し元はその変数を
 			// 呼んでいる所（`(*ExecutorRun_hook)(...)`）。定義と extern の宣言は呼び出しではない
 			if level == 1 && e.isPtrVar(ctx, w) {

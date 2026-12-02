@@ -608,6 +608,17 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 		}
 		walk(r.Callers)
 		return setString(rows), nil
+	case "callers-exported":
+		// 呼び出し元とは別に書き添える書き出しの行（マクロの名前）
+		r, err := e.Callers(ctx, arg(0), "", "", 1)
+		if err != nil {
+			return "", err
+		}
+		var ms []string
+		for _, x := range r.Exported {
+			ms = append(ms, x.Macro)
+		}
+		return setString(ms), nil
 	case "callers2":
 		r, err := e.Callers(ctx, arg(0), "", "", 1)
 		if err != nil {
