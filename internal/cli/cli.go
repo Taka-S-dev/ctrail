@@ -254,7 +254,30 @@ func (c *call) need(n int, usage string) error {
 		}
 		return usageError(usage + "\nrun `ctrail " + c.name + " -h` for its flags")
 	}
+	// 位置引数の数が決まっているコマンドに余った語は、黙って捨てずに誤りにする
+	// （`callers a b` が a だけに答えると、b も調べたと読める）
+	if m, ok := maxPositional[c.name]; ok && len(c.pos) > m {
+		what := "1 argument"
+		if m > 1 {
+			what = strconv.Itoa(m) + " arguments"
+		}
+		quote := ""
+		if c.name == "search" || c.name == "sym" {
+			quote = " (quote a pattern that has spaces)"
+		}
+		return usageError(fmt.Sprintf("%s\n%s takes at most %s; got %d: %s%s",
+			usage, c.name, what, len(c.pos), strings.Join(c.pos, " "), quote))
+	}
 	return nil
+}
+
+// maxPositional は位置引数の数に上限があるコマンドと、その数。ここに無いコマンドは
+// 名前をいくつも受け取るか（def、macro、context）、残りの語をつないで読む（typeof、expand、
+// logsite、members）。
+var maxPositional = map[string]int{
+	"sym": 1, "search": 1, "refs": 1, "callers": 1, "callees": 1, "path": 2, "impact": 1,
+	"body": 1, "raises": 1, "exits": 1, "symbols": 1, "read": 1, "ifdef": 1, "states": 1,
+	"targets": 2, "includes": 1, "includers": 1, "enum": 1, "value": 1, "locks": 1,
 }
 
 type usageError string

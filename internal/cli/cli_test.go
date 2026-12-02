@@ -192,3 +192,29 @@ func runArgs(args ...string) (string, string, int) {
 	rc := Main(args, &out, &errb)
 	return out.String(), errb.String(), rc
 }
+
+// 位置引数の数が決まっているコマンドに余った語は、黙って捨てずに使い方の誤り（2）にする。
+// 名前をいくつも受け取るコマンド（def）は、そのまま全部に答える
+func TestSurplusArguments(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{
+		{"callers", "a", "b"},
+		{"search", "--", "-1", "--limit", "2"},
+		{"read", "a.c:1", "b.c:1"},
+		{"path", "a", "b", "c"},
+	} {
+		var out, errOut bytes.Buffer
+		code := Main(append([]string{"--root", root}, args...), &out, &errOut)
+		if code != 2 {
+			t.Errorf("%v: exit code = %d, want 2", args, code)
+		}
+		if !strings.Contains(errOut.String(), args[0]+" takes at most") {
+			t.Errorf("%v: stderr = %q", args, errOut.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	Main([]string{"--root", root, "targets", "a.c:1", "m"}, &out, &errOut)
+	if strings.Contains(errOut.String(), "takes at most") {
+		t.Errorf("targets FILE:LINE MEMBER refused: %q", errOut.String())
+	}
+}
