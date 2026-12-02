@@ -41,6 +41,10 @@ type pathState struct {
 	// stops は探索が先へ進めなかった呼び出し（種類|名前|渡した関数ごとに数える）。seenStop は数えた行
 	stops    map[string]*PathStop
 	seenStop map[string]bool
+	// calleeHits は関数の定義（ファイル:行）→ その本体の呼び出し（path --all の探索どうしでも使い回す）
+	calleeHits map[string][]search.CalleeHit
+	// callerLooks は関数（名前@ファイル）→ 名前で呼んでいる所（同じく使い回す）
+	callerLooks map[string]siteLookup
 }
 
 // addStop は先へ進めなかった呼び出しを 1 つ数える（同じ行の同じ名前は一度だけ）。
@@ -61,17 +65,78 @@ func (ps *pathState) addStop(kind, name, passed, fn, file string, line int, text
 
 func newPathState() *pathState {
 	return &pathState{
-		lookups:   pathPointerLookups,
-		stores:    map[string][]memberStore{},
-		posTab:    map[string][]posTarget{},
-		objects:   map[string][]string{},
-		macros:    map[string]pathMacroInfo{},
-		stops:     map[string]*PathStop{},
-		seenStop:  map[string]bool{},
-		callers:   map[string][]search.CallSite{},
-		raw:       map[string][]search.CallSite{},
-		seenBound: map[string]bool{},
+		lookups:     pathPointerLookups,
+		stores:      map[string][]memberStore{},
+		posTab:      map[string][]posTarget{},
+		objects:     map[string][]string{},
+		macros:      map[string]pathMacroInfo{},
+		stops:       map[string]*PathStop{},
+		seenStop:    map[string]bool{},
+		callers:     map[string][]search.CallSite{},
+		raw:         map[string][]search.CallSite{},
+		seenBound:   map[string]bool{},
+		calleeHits:  map[string][]search.CalleeHit{},
+		callerLooks: map[string]siteLookup{},
 	}
+}
+
+// pathCallerSites は fs の呼び出し元を、控えに無いものだけ並列に引く（callerSitesMany）。
+func (e *Engine) pathCallerSites(ctx context.Context, ps *pathState, fs []ImpactFunc, dir string) []siteLookup {
+	out := make([]siteLookup, len(fs))
+	var miss []ImpactFunc
+	var at []int
+	for i, f := range fs {
+		if l, ok := ps.callerLooks[f.Func+"@"+f.File]; ok {
+			out[i] = l
+			continue
+		}
+		miss = append(miss, f)
+		at = append(at, i)
+	}
+	if len(miss) == 0 {
+		return out
+	}
+	got := e.callerSitesMany(ctx, miss, dir)
+	for k, i := range at {
+		out[i] = got[k]
+		if got[k].err == nil && ctx.Err() == nil {
+			ps.callerLooks[miss[k].Func+"@"+miss[k].File] = got[k]
+		}
+	}
+	return out
+}
+
+// pathCallees は abs の line 行から始まる関数の本体の呼び出し（控える）。
+func (e *Engine) pathCallees(ctx context.Context, ps *pathState, abs string, line int) ([]search.CalleeHit, error) {
+	k := abs + ":" + strconv.Itoa(line)
+	if hits, ok := ps.calleeHits[k]; ok {
+		return hits, nil
+	}
+	hits, _, _, err := search.FindCallees(ctx, abs, line, e.Root)
+	if err == nil && ctx.Err() == nil {
+		ps.calleeHits[k] = hits
+	}
+	return hits, err
+}
+
+// pathCacheKey は、path --all の何回もの探索で使い回す控え（関数ポインタの行き先を引いた
+// 結果）を ctx に持たせる鍵。
+type pathCacheKey struct{}
+
+// withPathCache は、この ctx の中の探索どうしで、関数ポインタの行き先などの控えを共有させる。
+// 探索ごとの答え（途切れた所、先へ進めなかった所、引ける残りの回数）は共有しない。
+func withPathCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pathCacheKey{}, newPathState())
+}
+
+// shareCaches は ctx に共有の控えがあれば、それを使う。
+func (ps *pathState) shareCaches(ctx context.Context) {
+	c, ok := ctx.Value(pathCacheKey{}).(*pathState)
+	if !ok {
+		return
+	}
+	ps.stores, ps.posTab, ps.objects, ps.macros, ps.callers, ps.raw = c.stores, c.posTab, c.objects, c.macros, c.callers, c.raw
+	ps.calleeHits, ps.callerLooks = c.calleeHits, c.callerLooks
 }
 
 // addBound は途切れた所を 1 つ足す（同じ行は一度だけ）。
@@ -163,7 +228,7 @@ func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet
 		return nil
 	}
 	abs := e.Abs(def.File)
-	hits, _, _, err := search.FindCallees(ctx, abs, def.Line, e.Root)
+	hits, err := e.pathCallees(ctx, ps, abs, def.Line)
 	if err != nil {
 		return nil
 	}
@@ -501,7 +566,7 @@ func (e *Engine) prefetchStores(ctx context.Context, ps *pathState, batch []stri
 		if !ok {
 			continue
 		}
-		hits, _, _, err := search.FindCallees(ctx, e.Abs(def.File), def.Line, e.Root)
+		hits, err := e.pathCallees(ctx, ps, e.Abs(def.File), def.Line)
 		if err != nil {
 			continue
 		}

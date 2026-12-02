@@ -1676,6 +1676,7 @@ func (e *Engine) path(ctx context.Context, from, to string, maxDepth int, dir st
 		return done(r), nil
 	}
 	ps := newPathState()
+	ps.shareCaches(ctx)
 	ps.avoid = avoid
 	res, err := e.pathSearch(ctx, ps, from, to, maxDepth, dir, false)
 	res.DirectDepth = clamp(maxDepth, 1, pathMaxDepth)
@@ -2045,7 +2046,7 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 		for i, key := range batch {
 			fs[i].Func, fs[i].File = splitQualified(key)
 		}
-		looked := e.callerSitesMany(ctx, fs, dir)
+		looked := e.pathCallerSites(ctx, ps, fs, dir)
 		for i, key := range batch {
 			res.Visited++
 			spentUp += pathUpCost

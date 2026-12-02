@@ -39,6 +39,8 @@ type PathsResult struct {
 func (e *Engine) PathAll(ctx context.Context, from, to string, maxDepth int, dir string, limit int) (PathsResult, error) {
 	// 取り込みの閉包の印は、この問い合わせの中では 1 回だけ確かめる（visibility.go）
 	ctx = withVisScope(ctx)
+	// 2 本目からの探索は、1 本目と同じ関数ポインタの行き先を何度も引く。控えを共有する
+	ctx = withPathCache(ctx)
 	t0 := time.Now()
 	if limit <= 0 {
 		limit = pathAllDefault
