@@ -874,7 +874,12 @@ func cmdContext(ctx context.Context, c *call) error {
 		if err != nil {
 			return err
 		}
-		return c.emit(r, func() string { return render.ContextMany(r) })
+		// 上限は関数ごとに割る（後ろから切ると、後の関数がまるごと消える）
+		max := *c.maxChars
+		if max > 0 {
+			max -= utf8.RuneCountInString(c.indexWarning(r)) + 1
+		}
+		return c.emit(r, func() string { return render.ContextManyFit(r, max) })
 	}
 	r, err := e.Context(ctx, word, file, line)
 	if err != nil {

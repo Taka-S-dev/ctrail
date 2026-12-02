@@ -39,3 +39,33 @@ func TestContextFitShrinksBodyFirst(t *testing.T) {
 		t.Error("without a limit the whole body is shown")
 	}
 }
+
+// context A B C を上限に収めるとき、後の関数をまるごと落とさない。関数ごとに予算を割り、
+// どれもシグネチャと上位の呼び出し元を残して、縮めた関数の名前を言う
+func TestContextManyFitKeepsEveryFunction(t *testing.T) {
+	mk := func(name string) engine.ContextResult {
+		r := engine.ContextResult{Func: name, Def: engine.Def{File: name + ".c", Line: 1, Sig: "int " + name + "(void)"}, Lines: 300}
+		var body []string
+		for i := 1; i <= 300; i++ {
+			body = append(body, fmt.Sprintf("\tx += some_long_expression_name_%d * another_value;", i))
+		}
+		r.Body = []engine.BodyChunk{{Start: 1, End: 300, Text: strings.Join(body, "\n")}}
+		for i := 0; i < 5; i++ {
+			r.Callers = append(r.Callers, engine.CallerNode{Func: fmt.Sprintf("%s_caller_%d", name, i), File: "b.c", CallLine: i + 1, Text: name + "();"})
+		}
+		return r
+	}
+	r := engine.ContextManyResult{Contexts: []engine.ContextResult{mk("first"), mk("second"), mk("third")}}
+	out := Fit(ContextManyFit(r, 6000), 6000)
+	if utf8.RuneCountInString(out) > 6000 {
+		t.Errorf("over the limit: %d", utf8.RuneCountInString(out))
+	}
+	for _, want := range []string{"== first", "int second(void)", "== third", "int third(void)", "third_caller_0", "shortened to fit the size limit: first, second, third"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "output cut at") {
+		t.Errorf("want each function shrunk, not the tail cut:\n%s", out)
+	}
+}

@@ -811,7 +811,13 @@ func register(s *mcp.Server, e *engine.Engine) {
 				if err != nil {
 					return nil, nil, err
 				}
-				return outIndexed(e, in.JSONOpt, r, func() string { return render.ContextMany(r) })
+				// 上限は関数ごとに割る（後ろから切ると、後の関数がまるごと消える）
+				max := in.MaxChars
+				if max <= 0 {
+					max = mcpMaxChars
+				}
+				max -= utf8.RuneCountInString(e.StaleWarning())
+				return outIndexed(e, in.JSONOpt, r, func() string { return render.ContextManyFit(r, max) })
 			}
 			r, err := e.Context(ctx, in.Word, in.File, in.Line)
 			if err != nil {
