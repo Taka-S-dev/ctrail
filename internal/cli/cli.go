@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/Taka-S-dev/ctrail/internal/engine"
 	"github.com/Taka-S-dev/ctrail/internal/render"
+	"github.com/Taka-S-dev/ctrail/internal/search"
 )
 
 // Version は `ctrail version` が出す版。ビルド時に -ldflags で上書きできる。
@@ -34,6 +37,7 @@ type command struct {
 // call は1回の呼び出しの文脈。
 type call struct {
 	name     string // コマンドの名前
+	cmd      *command
 	fs       *flag.FlagSet
 	pos      []string
 	root     *string
@@ -44,9 +48,15 @@ type call struct {
 	maxSet      bool
 	implicitMax bool
 	out         io.Writer
-	eng         *engine.Engine
+	// notes は答えに入れない短い知らせ（パスをどこから読んだか、切ったこと）の出し先。stderr
+	notes io.Writer
+	eng   *engine.Engine
 	// warned は索引が古いことの注意を、もう答えの中に書いたこと
 	warned bool
+	// choices は値の決まったフラグ（choiceVar）
+	choices map[string]choice
+	// spin は長くかかる問いの間、端末の stderr で回す行（端末でなければ nil）
+	spin *spinner
 }
 
 func (c *call) engine() (*engine.Engine, error) {
@@ -58,19 +68,35 @@ func (c *call) engine() (*engine.Engine, error) {
 		root = os.Getenv("CTRAIL_ROOT")
 	}
 	if root == "" {
-		wd, _ := os.Getwd()
-		root = engine.FindRoot(wd)
+		wd, _ := getwd()
+		var marker string
+		root, marker = engine.FindRootMarker(wd)
+		// 上のフォルダの tags だけで決まったルートは、別の道具（エディタ）が置いた tags の
+		// ことがある。どこをルートにしたかを言う（GTAGS か .ctrail があれば言わない）
+		if marker == "tags" && filepath.Clean(root) != filepath.Clean(wd) {
+			if _, err := os.Stat(filepath.Join(root, "GTAGS")); err != nil {
+				c.note("note: the root is " + filepath.ToSlash(root) + " because of its tags file; pass --root DIR (or run `ctrail index` in your tree) if that is not your tree")
+			}
+		}
 	}
 	e, err := engine.New(root)
 	if err != nil {
 		return nil, err
 	}
 	c.eng = e
+	// 設定の問題（知らない鍵、型の違う値）は効いていないので、答えの前に言う（status は
+	// 答えの中で言う）
+	if c.name != "status" {
+		for _, p := range search.CheckConfig(e.Root) {
+			c.note("warning: " + p)
+		}
+	}
 	return e, nil
 }
 
 // emit は結果を JSON か文章で出す。
 func (c *call) emit(v any, text func() string) error {
+	c.spin.end()
 	if *c.asJSON {
 		// JSON は読むプログラムのためのものなので、上限を利用者が決めたときだけ切る
 		// （パイプの既定の上限では切らない）。切ったら答えの "output_cut" と stderr で言う
@@ -88,17 +114,25 @@ func (c *call) emit(v any, text func() string) error {
 		}
 		// 注意は JSON の本体にも "warnings" で入れる（オブジェクトのときだけ。配列の答えは
 		// 形を変えない）。stderr にも今までどおり出す
-		if w != "" {
-			out, _ = render.AddJSONWarnings(out, []string{w})
+		var ws []string
+		for _, x := range []string{w, c.toolWarning()} {
+			if x != "" {
+				ws = append(ws, x)
+			}
 		}
+		out, _ = render.AddJSONWarnings(out, ws)
+		out = addElapsedMS(out)
 		if note != "" {
-			fmt.Fprintln(c.fs.Output(), "ctrail: "+note)
+			fmt.Fprintln(c.notes, "ctrail: "+note)
 		}
 		_, err = c.out.Write(out)
 		return err
 	}
 	w := c.indexWarning(v)
 	c.warned = c.warned || w != ""
+	if tw := c.toolWarning(); tw != "" {
+		w = strings.TrimLeft(w+"\n"+tw, "\n")
+	}
 	t := text()
 	out := fitWithWarning(t, w, *c.maxChars, c.cutAdvice())
 	if c.implicitMax && utf8.RuneCountInString(out) < utf8.RuneCountInString(t) {
@@ -121,7 +155,7 @@ func (c *call) clampNote(name string, used int) {
 	if !given || err != nil || used <= 0 || asked <= used {
 		return
 	}
-	fmt.Fprintf(c.fs.Output(), "ctrail: --%s %d is over the most this command takes; used %d\n", name, asked, used)
+	fmt.Fprintf(c.notes, "ctrail: --%s %d is over the most this command takes; used %d\n", name, asked, used)
 }
 
 // PipeMaxChars は、出力先がパイプで、上限を決めていないときの文章の答えの上限。エージェントは
@@ -132,7 +166,7 @@ const PipeMaxChars = 24000
 // noteImplicitCut は、パイプの既定の上限で切ったことを stderr に言う（grep などに渡して、
 // 答えの中の知らせの行が落ちても、切られたことが分かるように）。
 func (c *call) noteImplicitCut() {
-	fmt.Fprintf(c.fs.Output(), "ctrail: output cut at %d characters (the default when stdout is a pipe); --max-chars 0 or CTRAIL_MAX_CHARS=0 prints all\n", *c.maxChars)
+	fmt.Fprintf(c.notes, "ctrail: output cut at %d characters (the default when stdout is a pipe); --max-chars 0 or CTRAIL_MAX_CHARS=0 prints all\n", *c.maxChars)
 }
 
 // cutAdvice は、答えを切ったときに勧める絞り方。このコマンドに本当にあるフラグだけを言う。
@@ -174,6 +208,28 @@ func (c *call) indexWarning(v any) string {
 	return c.eng.AnswerWarning(v)
 }
 
+// rgFree は ripgrep を使わずに答えられるコマンド。ほかのコマンドは、rg が無いと答えの
+// 一部（関数ポインタの行き先、包むマクロ、#if の注記など）が欠けることがある。
+var rgFree = map[string]bool{
+	"status": true, "index": true, "version": true, "mcp": true, "read": true, "symbols": true, "ifdef": true,
+	"includes": true, "includers": true,
+}
+
+// lookRg は rg が PATH にあるか（テストで差し替える）。
+var lookRg = func() bool {
+	_, err := exec.LookPath("rg")
+	return err == nil
+}
+
+// toolWarning は、rg が無くて答えが欠けているかもしれないときの注意。rg が無いことで
+// 問い全体が答えられないときは、その誤り（search.ErrNoRipgrep）で終わるので、ここには来ない。
+func (c *call) toolWarning() string {
+	if rgFree[c.name] || lookRg() {
+		return ""
+	}
+	return "warning: ripgrep (rg) is not on PATH, so the parts of this answer that need text search may be missing (install it: scoop install ripgrep, apt install ripgrep, brew install ripgrep)"
+}
+
 // fitWithWarning は、索引が古いことの注意 w を答えの終わりの行にしてから max に収める。
 // Fit は終わりの warning: の行を残して本文を切るので、注意も --max-chars の内に数える
 // （後から足すと、上限を超えて出してしまう）。
@@ -184,14 +240,37 @@ func fitWithWarning(t, w string, max int, advice string) string {
 	return render.FitAdvice(t, max, advice)
 }
 
+// need は位置引数が n 個あるかを確かめる。足りなければ、使い方の表と同じ行を出す
+// （usage は表の無い呼び出し、テストのときだけ使う）。
 func (c *call) need(n int, usage string) error {
-	if len(c.pos) < n {
-		return usageError(usage)
+	blank := false
+	for i := 0; i < n && i < len(c.pos); i++ {
+		// 空の引数（callers ''）は無いのと同じ。調べずに使い方の誤りにする
+		blank = blank || strings.TrimSpace(c.pos[i]) == ""
+	}
+	if len(c.pos) < n || blank {
+		if c.cmd != nil {
+			usage = strings.TrimSpace(c.cmd.name + " " + c.cmd.args)
+		}
+		return usageError(usage + "\nrun `ctrail " + c.name + " -h` for its flags")
 	}
 	return nil
 }
 
 type usageError string
+
+// badArg は引数やフラグの値の誤り（使い方の誤り、終了コード 2）。調べる前に断る。
+func (c *call) badArg(msg string) error {
+	c.note("error: " + msg)
+	return flagError{errors.New(msg)}
+}
+
+// flagGiven は name のフラグが打たれたか（既定のままでないか）。
+func (c *call) flagGiven(name string) bool {
+	given := false
+	c.fs.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
+}
 
 func (u usageError) Error() string { return "usage: ctrail " + string(u) }
 
@@ -213,45 +292,50 @@ var usesIndex = map[string]bool{
 
 func init() {
 	commands = []command{
-		{"status", "[--coverage]", "index state (fresh or stale), tools found, and what to do next", cmdStatus},
+		{"status", "[--coverage] [--watch [--until-done] [--since MS]]", "index state (fresh or stale), tools found, and what to do next", cmdStatus},
 		{"index", "[--update] [--gtags|--ctags]", "build or update the gtags and ctags indexes", cmdIndex},
 		{"context", "NAME|FILE:LINE | NAME NAME...", "one function in one answer: signature, comment, body (long ones trimmed), calls, pointer targets, callers, types; with several names, each of them plus the call paths linking them", cmdContext},
-		{"def", "NAME... [--file F] [--dir D] [--at FILE:LINE] [--info]", "where NAME is defined (gtags -> ctags -> rg), with its signature and comment on --info", cmdDef},
-		{"sym", "PATTERN [--kind K] [--case] [--limit N] [--path P]", "find symbols whose NAME matches a regex", cmdSym},
-		{"search", "PATTERN [--regex] [--word] [--case] [--glob G] [--dir D] [--context N] [--limit N] [--offset N] [--enc E] [--group func|file|dir] [--files]", "text search, with the enclosing function of each hit (--group: counts per function, file or directory)", cmdSearch},
-		{"refs", "NAME [--assign|--read] [--filter F] [--group value|func|file[,..]] [--dir D] [--limit N]", "every use of NAME, not only calls", cmdRefs},
-		{"callers", "NAME [--depth N] [--dir D] [--glob G] [--arg N] [--held] [--group func|file|dir] [--format dot|mermaid]", "who calls NAME, walking up (and what each passes as argument N, or which locks it holds; --group: counts per function, file or directory)", cmdCallers},
-		{"callees", "NAME|FILE:LINE|FILE:START-END [--depth N] [--all] [--preview N] [--format dot|mermaid]", "what a function (or a range of lines) calls, with each definition and how sure it is", cmdCallees},
-		{"path", "FROM TO [--depth N] [--dir D] [--format dot|mermaid]", "one call path from FROM down to TO (path F F: a loop back to F, i.e. recursion)", cmdPath},
-		{"impact", "NAME|--diff FILE [--signature] [--depth N] [--dir D] [--limit N] [--format dot|mermaid]", "what a change to NAME (or a whole diff) can reach, level by level", cmdImpact},
+		{"def", "NAME... [--file F] [--dir D] [--at FILE:LINE] [--info] [--format loc]", "where NAME is defined (gtags -> ctags -> rg), with its signature and comment on --info", cmdDef},
+		{"sym", "PATTERN [--kind K] [--case] [--limit N] [--path P] [--format loc]", "find symbols whose NAME matches a regex", cmdSym},
+		{"search", "PATTERN [--regex] [--word] [--case] [--glob G] [--dir D] [--context N] [--limit N] [--offset N] [--enc E] [--group func|file|dir] [--files] [--format loc]", "text search, with the enclosing function of each hit (--group: counts per function, file or directory)", cmdSearch},
+		{"refs", "NAME [--assign|--read] [--type T] [--receiver EXPR] [--global] [--held] [--filter F] [--group value|func|file[,..]] [--sample N] [--dir D] [--limit N] [--format loc]", "every use of NAME, not only calls", cmdRefs},
+		{"callers", "NAME [--depth N] [--dir D] [--glob G] [--arg N [--value V]] [--held] [--group func|file|dir] [--format dot|mermaid|loc]", "who calls NAME, walking up (and what each passes as argument N, or which locks it holds; --group: counts per function, file or directory)", cmdCallers},
+		{"callees", "NAME|FILE:LINE|FILE:START-END [--depth N] [--all] [--preview N] [--info] [--format dot|mermaid|loc]", "what a function (or a range of lines) calls, with each definition and how sure it is", cmdCallees},
+		{"path", "FROM TO [--depth N] [--dir D] [--all [--max K|--limit K]] [--format dot|mermaid|loc]", "one call path from FROM down to TO (path F F: a loop back to F, i.e. recursion)", cmdPath},
+		{"impact", "NAME|--diff FILE [--type T] [--signature] [--depth N] [--dir D] [--limit N] [--format dot|mermaid|loc]", "what a change to NAME (or a whole diff) can reach, level by level", cmdImpact},
 		{"body", "NAME|FILE:LINE [--at L,L] [--containing W]", "the body of a function (or just some switch cases)", cmdBody},
-		{"locks", "NAME|FILE:LINE", "the locks a function takes and releases, which are held at each call, and paths that return with one still held", cmdLocks},
-		{"raises", "NAME|FILE:LINE [--depth N] [--level L[,L]]", "the error and abort sites reachable from a function (ereport ERROR, BUG_ON, ERR_raise, abort), by level, with the call chain", cmdRaises},
-		{"exits", "NAME|FILE:LINE [--pair ACQ:REL[,..]]", "every return and goto of a function with its condition, the cleanup under each label, and acquires a path may not release", cmdExits},
+		{"locks", "NAME|FILE:LINE [--all] [--format loc]", "the locks a function takes and releases, which are held at each call, and paths that return with one still held", cmdLocks},
+		{"raises", "NAME|FILE:LINE [--depth N] [--level L[,L]] [--format loc]", "the error and abort sites reachable from a function (ereport ERROR, BUG_ON, ERR_raise, abort), by level, with the call chain", cmdRaises},
+		{"exits", "NAME|FILE:LINE [--pair ACQ:REL[,..]] [--format loc]", "every return and goto of a function with its condition, the cleanup under each label, and acquires a path may not release", cmdExits},
 		{"symbols", "FILE", "outline of a file: its functions with their lines", cmdSymbols},
 		{"read", "FILE[:START[-END]]", "read part of a file (SJIS / EUC-JP decoded)", cmdRead},
-		{"stack", "[TEXT|NAME...] [--order inner|outer]", "from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg/Visual Studio, addr2line, or names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next", cmdStack},
-		{"logsite", "\"TEXT\" [--dir D] [--limit N]", "from a pasted log line, error message or format string to the source lines that print it", cmdLogsite},
+		{"stack", "[TEXT|NAME...] [--order inner|outer] [--format loc]", "from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg/Visual Studio, addr2line, or names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next", cmdStack},
+		{"logsite", "\"TEXT\" [--dir D] [--limit N] [--group dir|file|func] [--format loc]", "from a pasted log line, error message or format string to the source lines that print it", cmdLogsite},
 		{"ifdef", "FILE:LINE", "the #if / #ifdef blocks around a line", cmdIfdef},
-		{"states", "VAR [--dir D] [--glob G] [--type T] [--format dot|mermaid]", "a state variable as a transition table", cmdStates},
+		{"states", "VAR [--dir D] [--glob G] [--type T] [--format dot|mermaid|loc]", "a state variable as a transition table", cmdStates},
 		{"members", "TYPE [--layout [--abi lp64|ilp32|llp64]]", "the members of a struct or union in declaration order (typedefs followed): #if conditions, bit widths, array sizes, nested bodies; --layout estimates offsets", cmdMembers},
-		{"typeof", "FILE:LINE EXPR", "the struct type of a variable or member chain (s->method) at a line", cmdTypeOf},
+		{"typeof", "FILE:LINE EXPR", "the type of a variable or member chain (s->method) at a line, and the struct behind it", cmdTypeOf},
 		{"targets", "MEMBER|FILE:LINE [MEMBER] [--type T] [--dir D]", "which functions a call through a function-pointer member or variable can reach", cmdTargets},
-		{"includes", "FILE [--depth N] [--format dot|mermaid]", "the files FILE #includes, resolved inside the tree", cmdIncludes(false)},
-		{"includers", "FILE [--depth N] [--sources] [--dir D] [--count] [--format dot|mermaid]", "the files that #include FILE, up to the source files a header change reaches", cmdIncludes(true)},
+		{"includes", "FILE [--depth N] [--format dot|mermaid|loc]", "the files FILE #includes, resolved inside the tree", cmdIncludes(false)},
+		{"includers", "FILE [--depth N] [--sources] [--dir D] [--count] [--format dot|mermaid|loc]", "the files that #include FILE, up to the source files a header change reaches", cmdIncludes(true)},
 		{"macro", "NAME... | --expand EXPR|FILE:LINE", "the integer value of #define macros, with the macros it went through (--expand: expand an expression)", cmdMacro},
-		{"expand", "EXPR|FILE:LINE [--steps] [--use NAME=FILE[:LINE]]", "expand the macros of an expression or of the statement at a line, as the preprocessor would", cmdExpand},
+		{"expand", "EXPR|FILE:LINE [--steps] [--depth N] [--keep NAME[,NAME]] [--use NAME=FILE[:LINE]]", "expand the macros of an expression or of the statement at a line, as the preprocessor would", cmdExpand},
 		{"enum", "TYPE|MEMBER", "the members of an enum with their values, #if conditions and comments", cmdEnum},
-		{"value", "N [--prefix P] [--limit N]", "which enum members and #defines equal N (decimal, 0x hex or negative)", cmdValue},
-		{"unused", "[DIR|FILE] [--global]", "static functions with no use seen in their file (dead code candidates; maybe rows may still be used); --global: non-static ones with no use seen in the tree", cmdUnused},
-		{"cycles", "[DIR|FILE] [--includes] [--format dot|mermaid]", "recursion (functions calling themselves or each other) or #include cycles, with the lines", cmdCycles},
-		{"hooks", "[DIR|FILE]", "function-pointer variables (hooks) declared there, with every call through them and every place they are set or saved", cmdHooks},
-		{"hubs", "[DIR|FILE] [--headers] [--top N]", "the functions with the most callers and callees, or the headers most source files include", cmdHubs},
-		{"structure", "[FOCUS] [--top N] [--build] [--depth N] [--files] [--from A --to B]", "which parts of the tree use which (from the gtags index); --from/--to: the symbols of one edge", cmdStructure},
+		{"value", "N [--prefix P] [--bits] [--limit N]", "which enum members and #defines equal N (decimal, 0x hex or negative)", cmdValue},
+		{"unused", "[DIR|FILE] [--dir D] [--global] [--format loc]", "static functions with no use seen in their file (dead code candidates; maybe rows may still be used); --global: non-static ones with no use seen in the tree", cmdUnused},
+		{"cycles", "[DIR|FILE] [--dir D] [--includes] [--format dot|mermaid|loc]", "recursion (functions calling themselves or each other) or #include cycles, with the lines", cmdCycles},
+		{"hooks", "[DIR|FILE] [--dir D]", "function-pointer variables (hooks) declared there, with every call through them and every place they are set or saved", cmdHooks},
+		{"hubs", "[DIR|FILE] [--dir D] [--headers] [--top N|--limit N] [--format loc]", "the functions with the most callers and callees, or the headers most source files include", cmdHubs},
+		{"structure", "[FOCUS] [--dir D] [--top N|--limit N] [--build] [--depth N] [--files] [--from A --to B]", "which parts of the tree use which (from the gtags index); --from/--to: the symbols of one edge", cmdStructure},
 		{"mcp", "", "serve the same questions as MCP tools over stdio", cmdMCP},
 		{"version", "", "print the version", func(_ context.Context, c *call) error {
-			_, err := fmt.Fprintln(c.out, "ctrail", Version)
-			return err
+			if err := c.parse(); err != nil {
+				return err
+			}
+			v := struct {
+				Version string `json:"version"`
+			}{Version}
+			return c.emit(v, func() string { return "ctrail " + Version + "\n" })
 		}},
 	}
 }
@@ -262,8 +346,18 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 
 	globalRoot, globalJSON := "", false
+	globalMax := 0
 	envMax, maxSet := os.LookupEnv("CTRAIL_MAX_CHARS")
-	globalMax, _ := strconv.Atoi(envMax)
+	if envMax == "" {
+		maxSet = false
+	} else {
+		n, err := strconv.Atoi(envMax)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: the environment variable CTRAIL_MAX_CHARS takes a number, not %q\n", envMax)
+			return 2
+		}
+		globalMax = n
+	}
 	// コマンド名より前の --root / --json / --max-chars も受け付ける
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		a := args[0]
@@ -286,9 +380,15 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		switch {
-		case a == "--json" || a == "-json":
+		case a == "--json" || a == "-json" || a == "--json=true" || a == "-json=true":
 			globalJSON = true
 			args = args[1:]
+		case a == "--json=false" || a == "-json=false":
+			globalJSON = false
+			args = args[1:]
+		case a == "--version" || a == "-version" || a == "-V":
+			fmt.Fprintln(stdout, "ctrail", Version)
+			return 0
 		case (a == "--root" || a == "-root") && len(args) > 1:
 			globalRoot = args[1]
 			args = args[2:]
@@ -299,8 +399,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			usage(stdout)
 			return 0
 		default:
-			fmt.Fprintf(stderr, "unknown option %s\n", a)
-			usage(stderr)
+			fmt.Fprintf(stderr, "error: unknown option %s before the command\nrun `ctrail -h` for the usage\n", a)
 			return 2
 		}
 	}
@@ -310,8 +409,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	name := args[0]
 	if name == "help" {
-		usage(stdout)
-		return 0
+		if len(args) < 2 {
+			usage(stdout)
+			return 0
+		}
+		// help CMD は CMD -h と同じ
+		name, args = args[1], []string{args[1], "-h"}
 	}
 	var cmd *command
 	for i := range commands {
@@ -320,34 +423,48 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if cmd == nil {
-		fmt.Fprintf(stderr, "unknown command %q\n\n", name)
-		usage(stderr)
+		fmt.Fprintln(stderr, unknownCommandMessage(name))
 		return 2
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	c := &call{name: name, fs: fs, out: stdout, maxSet: maxSet}
+	// 誤りと使い方は parse が出す（-h は stdout、誤りは短く stderr）
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	c := &call{name: name, cmd: cmd, fs: fs, out: stdout, notes: stderr, maxSet: maxSet}
 	c.root = fs.String("root", globalRoot, "source tree root (default: nearest folder with GTAGS, tags or .ctrail, else with .git)")
 	c.asJSON = fs.Bool("json", globalJSON, "print JSON instead of text")
 	c.maxChars = fs.Int("max-chars", globalMax, "cut the answer to this many characters, keeping the hint lines (0 = no limit, else at least 300; default from CTRAIL_MAX_CHARS, else 24000 for a text answer when stdout is a pipe)")
-	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage: ctrail %s %s\n  %s\n\nflags:\n", cmd.name, cmd.args, cmd.summary)
-		fs.PrintDefaults()
-	}
 	// 各コマンドのフラグは run の中で足すので、先に定義だけを済ませる
 	c.pos = args[1:]
-	if err := cmd.run(ctx, c); err != nil {
+	if !noSpinner[name] && !helpAsked(c.pos) && isTerminal(stderr) {
+		c.spin = startSpinner(stderr, strings.TrimSpace(name+" "+firstArg(c.pos)))
+	}
+	err := cmd.run(ctx, c)
+	c.spin.end()
+	if err != nil {
 		var u usageError
+		var nf *engine.NotFoundError
 		switch {
 		case errors.Is(err, flag.ErrHelp):
+			return 0
+		case errors.As(err, &nf):
+			// 名前が無いのは「無い」という答え。def や callers と同じに stdout へ出して 0 で終える
+			c.printNotFound(nf)
 			return 0
 		case errors.As(err, &u):
 			fmt.Fprintln(stderr, u.Error())
 			return 2
 		case errors.As(err, new(flagError)):
 			return 2
+		case isBrokenPipe(err):
+			// 読む側（head など）が先に閉じた。答えは要らないと言っただけなので失敗にしない
+			return 0
 		default:
-			fmt.Fprintln(stderr, "error:", err)
+			root := ""
+			if c.eng != nil {
+				root = c.eng.Root
+			}
+			fmt.Fprintln(stderr, "error:", cleanError(err, root))
 			return 1
 		}
 	}
@@ -362,6 +479,22 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// printNotFound は名前が見つからなかった答えを出す（JSON なら {"word", "found": false, "hint"}）。
+func (c *call) printNotFound(nf *engine.NotFoundError) {
+	v := struct {
+		Word  string `json:"word"`
+		Found bool   `json:"found"`
+		Hint  string `json:"hint,omitempty"`
+	}{nf.Word, false, nf.Hint}
+	_ = c.emit(v, func() string {
+		s := nf.Word + ": no definition\n"
+		if nf.Hint != "" {
+			s += "hint: " + nf.Hint + "\n"
+		}
+		return s
+	})
 }
 
 // parse はフラグと位置引数を読む。フラグは位置引数の後ろに置いてもよい。
@@ -393,8 +526,12 @@ func (c *call) parse() error {
 		before := len(rest[:cut])
 		if err := c.fs.Parse(rest[:cut]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
+				if c.cmd != nil {
+					commandHelp(c.out, c.cmd, c.fs)
+				}
 				return err
 			}
+			c.note(unknownFlagMessage(err, c.fs, c.name))
 			return flagError{err}
 		}
 		left := c.fs.Args()
@@ -416,7 +553,10 @@ func (c *call) parse() error {
 	// 落とすかになるので、使い方の誤りにする
 	if c.maxChars != nil {
 		if err := render.CheckMaxChars(*c.maxChars); err != nil {
-			fmt.Fprintln(c.fs.Output(), err)
+			if os.Getenv("CTRAIL_MAX_CHARS") != "" && !c.flagSet("max-chars") {
+				err = fmt.Errorf("%w (from the environment variable CTRAIL_MAX_CHARS)", err)
+			}
+			c.note("error: " + err.Error())
 			return flagError{err}
 		}
 		c.fs.Visit(func(f *flag.Flag) {
@@ -428,7 +568,52 @@ func (c *call) parse() error {
 			*c.maxChars, c.implicitMax = PipeMaxChars, true
 		}
 	}
+	if err := c.checkChoices(); err != nil {
+		c.note("error: " + err.Error())
+		return flagError{err}
+	}
 	return nil
+}
+
+// helpAsked は引数に -h があるか（使い方を出すだけなので、回す行は要らない）。
+func helpAsked(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "-h", "--help", "-help":
+			return true
+		case "--":
+			return false
+		}
+	}
+	return false
+}
+
+// firstArg は回す行に出す最初の位置引数（長ければ縮める）。
+func firstArg(args []string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			if r := []rune(a); len(r) > 40 {
+				return string(r[:37]) + "..."
+			}
+			return a
+		}
+	}
+	return ""
+}
+
+// note は stderr に 1 行出す（テストで notes が無いときは出さない）。
+func (c *call) note(s string) {
+	c.spin.clear()
+	if c.notes != nil {
+		fmt.Fprintln(c.notes, s)
+	}
+}
+
+// flagSet はフラグがコマンドラインで渡されたか。
+func (c *call) flagSet(name string) bool {
+	set := false
+	c.fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }
 
 // takesValue は arg が、値を次の語で取るフラグ（`--filter X`）か。
@@ -444,20 +629,6 @@ func (c *call) takesValue(arg string) bool {
 		return false
 	}
 	return true
-}
-
-func usage(w io.Writer) {
-	fmt.Fprintln(w, "ctrail: read C/C++ code through gtags, ctags and ripgrep")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "usage: ctrail [--root DIR] [--json] COMMAND [ARGS]")
-	fmt.Fprintln(w, "")
-	for _, c := range commands {
-		fmt.Fprintf(w, "  %-10s %s\n", c.name, c.summary)
-	}
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Paths in the output are relative to the root; pass them back as they are.")
-	fmt.Fprintln(w, "`ctrail COMMAND -h` shows the flags of one command.")
-	fmt.Fprintln(w, "Text starting with -> is taken as an argument (search \"->next\"); put -- before other text starting with -.")
 }
 
 // reLoc は FILE:LINE（Windows のドライブ文字を含むパスでも、最後の :数字 で切る）。

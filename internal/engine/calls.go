@@ -520,9 +520,14 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 	}
 	res.Locked = strings.HasSuffix(name, "_locked")
 	res.CompiledOut = droppedBuilt(ctx)
+	argNote := ""
 	if o.Arg > 0 {
 		res.Arg = o.Arg
 		res.Args = e.noteArgs(top, name, o.Arg)
+		if len(res.Args) == 0 && len(top) > 0 {
+			// 黙って引数の列を落とさない（--arg 99 は、どの呼び出しもそこまで渡していない）
+			argNote = "no argument #" + strconv.Itoa(o.Arg) + " was read from these rows (a use through a pointer passes none, and a call with fewer arguments has none; arguments count from 1)"
+		}
 		e.noteArgValues(ctx, top, res.Args)
 		if o.Value != "" {
 			res.Value = o.Value
@@ -577,6 +582,9 @@ func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResu
 			cut = res.Hint + "; " + cut
 		}
 		res.Hint = cut
+	}
+	if argNote != "" {
+		res.Hint = joinWhy(argNote, res.Hint)
 	}
 	if scopeNote != "" {
 		if scopeCut > 0 {

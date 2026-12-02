@@ -240,7 +240,7 @@ func (e *Engine) Read(file string, start, end int) (FileText, error) {
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return FileText{}, fmt.Errorf("%s not found (relative paths are joined with the root %s, not the working directory)", file, filepath.ToSlash(e.Root))
+		return FileText{}, fmt.Errorf("%s not found under the root %s", file, filepath.ToSlash(e.Root))
 	}
 	if fi.Size() > maxFileSize {
 		return FileText{}, errors.New("file too large (over 10 MB): " + file)

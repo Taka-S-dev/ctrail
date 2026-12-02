@@ -399,6 +399,21 @@ func (e *Engine) Definitions(ctx context.Context, words []string, file, dir stri
 	return out
 }
 
+// NotFoundError は名前の定義が見つからないこと（探せなかったのではなく、無かった）。
+// コマンドラインは、これを「無い」という答え（終了コード 0）として出す。
+type NotFoundError struct {
+	Word string
+	Hint string // 近い名前など
+}
+
+func (n *NotFoundError) Error() string {
+	msg := "no definition found for '" + n.Word + "'"
+	if n.Hint != "" {
+		msg += ": " + n.Hint
+	}
+	return msg
+}
+
 // ResolveFunc は名前を「読むべき1つの定義」に解決する。関数の定義を優先し、
 // 候補が割れていれば候補を添えたエラーを返す（file と line で選び直してもらう）。
 func (e *Engine) ResolveFunc(ctx context.Context, word string) (Loc, error) {
@@ -417,11 +432,7 @@ func (e *Engine) ResolveFunc(ctx context.Context, word string) (Loc, error) {
 		src = r.Hits
 	}
 	if len(src) == 0 {
-		msg := "no definition found for '" + word + "'"
-		if r.Hint != "" {
-			msg += ": " + r.Hint
-		}
-		return Loc{}, errors.New(msg)
+		return Loc{}, &NotFoundError{Word: word, Hint: r.Hint}
 	}
 	// 索引の行がもう今のファイルに無い候補（moved）は、名前で探し直せたものだけを残す。
 	// その行を読むと別の関数の本体・呼び先を黙って返すことになるので、確かめられない

@@ -41,7 +41,7 @@ go install github.com/Taka-S-dev/ctrail@latest
 
 | プログラム | 使う所 | 無いとき |
 |---|---|---|
-| [ripgrep](https://github.com/BurntSushi/ripgrep)（`rg`） | テキスト検索、索引が無いときの代わり | テキスト検索が動かない |
+| [ripgrep](https://github.com/BurntSushi/ripgrep)（`rg`） | テキスト検索、`logsite`、`sym`、索引が無いときの代わり | それが要るコマンドは「ripgrep (rg) is not installed or not on PATH」で止まる。一部が欠けうる答え（関数ポインタの行き先、包むマクロ、`#if` の注記）には終わりに注意が付く。`includes` と `includers` は自分でツリーを歩く |
 | [GNU Global](https://www.gnu.org/software/global/)（`gtags`、`global`） | 定義・呼び出し元・参照・構造の地図 | 文字で探す遅い方法になり、呼び出し元の一覧に上限が付く |
 | [Universal Ctags](https://ctags.io/)（`ctags`） | シンボル名の検索、種類の判定、struct のメンバーと型 | `sym`・`members`・`value`・`hooks` が使えない。`typeof` と `targets` はメンバー（`a->b`）から struct へ辿れない。`enum` と定義は gtags か文字から引く |
 
@@ -66,7 +66,7 @@ ctrail impact hand_state
 | `context NAME\|FILE:LINE` | 1 つの関数を 1 回で: シグネチャ、コメント、本体（長いものは関数全体から要の行を残す: クリティカルセクション、ロック、WAL・ジャーナルの呼び出し、エラーの所、goto、return、読む価値のある呼び出し。省いた行数も示す）、読む価値の高い順の呼び出し先、関数ポインタの行き先、呼び出し元、型。途中で切った部分や引けなかった部分は、空ではなく partial・failed と示す（JSON の `sections`）。`--max-chars` では本体から縮め、上位の呼び出し先と呼び出し元を残す。`context A B C`（5 個まで）はそれぞれの関数を、続く名前どうしをつなぐ呼び出しの経路を先に付けて返す |
 | `def NAME...` | 名前の定義の場所（gtags → ctags → rg）。関数の定義が先。`--at FILE:LINE` でその行での意味、`--info` でシグネチャとコメント |
 | `sym PATTERN` | 名前が正規表現に合うシンボル（`^` と `$` で端を固定できる） |
-| `search PATTERN` | テキスト検索（SJIS / EUC-JP も読む）。ヒットごとに囲む関数と `#if` を付ける。`--group func\|file\|dir` は全部のヒットを関数・ファイル・ディレクトリごとに数え、`--files` はファイルと数だけを並べる |
+| `search PATTERN` | テキスト検索。ヒットはパスと行の順（`--offset` のページが毎回同じ）。日本語など ASCII でない文字は Shift-JIS と EUC-JP のファイルでも探す（ヒットに `read as sjis` と付く）。ヒットごとに囲む関数と `#if` を付ける。`--group func\|file\|dir` は全部のヒットを関数・ファイル・ディレクトリごとに数え、`--files` はファイルと数だけを並べる |
 | `refs NAME` | 呼び出しに限らない全部の使用。メンバーとしての使用か変数としての使用かの印付き。`--assign` で書き込みだけ（`WRITE_ONCE`、`atomic_set`、`memcpy` や、引数へ書き込むマクロ・短い関数を通した書き込みも含む。本体を読まない関数へアドレスを渡す行は「書くかもしれない」として別に出す）、`--read` で読みだけ、`--group value,func` で数える、`--type T` で 1 つの struct のメンバーだけ、`--receiver EXPR` で 1 つの受け手を通す使用だけ（`MyProc->x`）、`--global` で変数だけ |
 | `callers NAME` | 誰が呼んでいるか。上へ辿る（`--depth`）。関数ポインタの表とラッパーマクロも通す。`--arg N` で各呼び出しが渡す引数（マクロを計算した値も）、`--value V` でその引数が V に合う呼び出しだけ（文字、正規表現、計算した値が同じもの。`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` なら `GIN_EXCLUSIVE` も残る）、`--held` で各呼び出しの所で持っているロック（`--depth 2` 以上なら、上の段の呼び出し元が持っているロックも）、`--group func|file|dir` で行を並べる代わりに直接の呼び出しを関数・ファイル・ディレクトリごとに数える。最初の行に呼び出し・関数・ファイルの数が出る。関数ポインタの変数（フック）なら、それを通して呼んでいる所。yacc の文法のアクションの中の呼び出しも数える（行には規則の名前が出る）。同じ名前の構造体のタグ、名前を使うだけの `#define` の本体、登録を外す呼び出し（unregister）は、呼び出しにも登録にも数えない。`static` は、それを `#include` する `.c` や、それが `#include` する `.c` からも呼べるとみる |
 | `callees NAME\|FILE:LINE[-END]` | 何を呼んでいるか（行の範囲も可）。それぞれの定義と、その確かさ。`*` は読みに行く価値のあるもの（ログやエラーの文の組み立て、短い取り出しの関数は外す）。関数ポインタを通す呼び出しには、届きうる関数を付ける |
@@ -80,7 +80,7 @@ ctrail impact hand_state
 | `hooks [DIR\|FILE]` | そこで宣言された関数の外の関数ポインタの変数と、それを通す呼び出し、入れる所、控える所の全部 |
 | `symbols FILE` | ファイルの中の関数と行の範囲。続けて struct・typedef・マクロ・大域変数・プロトタイプ |
 | `read FILE[:START[-END]]` | ファイルの一部（文字コードを直して） |
-| `logsite "TEXT"` | 貼り付けたログの行・エラーの文・書式の文字列から、それを出すソースの行へ。合う順に |
+| `logsite "TEXT"` | 貼り付けたログの行・エラーの文・書式の文字列から、それを出すソースの行へ。合う順に。日本語のメッセージや Shift-JIS / EUC-JP のソースも探せる。行に重さ（`ERROR:`）が書いてあれば、その重さで出す所を、別の重さで出す所（道具の `FATAL` の終わり方）より上に並べる。`--group dir\|file\|func` は、同じ文を出す所が多いとき、フォルダ・ファイル・関数ごとに数える |
 | `stack [TEXT]` | 貼り付けたバックトレース（gdb、サニタイザー、Valgrind、カーネルの oops、WinDbg / Visual Studio、addr2line、名前の並び。TEXT が無ければ標準入力）の各フレームを定義に当て、外側のフレームが内側を呼んでいるかを確かめる。直接、ラッパーのマクロ、関数ポインタ、スタックに無い関数を挟んで（インライン化されたもの）のどれかを示し、つながらなかった段を最後にまとめる |
 | `ifdef FILE:LINE` | 行を囲む `#if`。ビルドの設定があれば、それぞれが有効か無効か決まらないか |
 | `states VAR` | 状態変数の遷移表。`WRITE_ONCE` や引数へ代入するマクロを通した遷移も含む（`--type T` で 1 つの struct のメンバーだけ） |
@@ -106,6 +106,20 @@ ctrail impact hand_state
 探せなかったとき（取り消し、時間切れ、正しくない正規表現、ripgrep の失敗）は、理由と
 ripgrep のエラー出力（4 KB まで）を出して終了コード 1 で終わります。空の答えは、いつも
 「見つからなかった」の意味です。上限で切った一覧はそう言います（JSON の `truncated`）。
+
+終了コード: 答えたときは 0（「見つからなかった」と、知らない名前も含む。どのコマンドでも
+`NAME: no definition` と近い名前を答えます）。探せなかったときは 1（理由を stderr に
+`error: ...` で出します）。使い方の誤り（引数が足りない、知らないフラグ、`--kind function` の
+ようにフラグが取らない値）は 2 で、仕事を始める前に確かめます。
+先に閉じたパイプへの書き込み（`ctrail --json callers x | head -1`）は誤りにしません。
+
+フラグの名前は揃えています。行の上限は `--limit N`（前からの `--top` と `--max` も使えます）、
+フォルダで絞るのは `--dir DIR` です（`DIR` を引数に取る `unused`、`cycles`、`hooks`、`hubs`、
+`structure` も `--dir` を受けます）。JSON で時間を `elapsed`（`"1.569s"`）で答えるものは、
+`elapsed_ms`（数）も付けます。
+
+端末で 1 秒より長くかかる問いは、stderr の 1 行にかかった時間を出し、答えの前に消します。
+出力がパイプやプログラムへ行くときは何も出しません。
 
 ### C++ の修飾名
 
@@ -175,7 +189,9 @@ logsite、stack、unused、hubs、includes、cycles、states）は、行ごと�
 ルートは、今のフォルダから上へ辿って最初に `GTAGS`・`tags`・`.ctrail` のどれかがある所で、
 どれも無いときだけ最初に `.git` がある所です。
 `--root DIR`（または環境変数 `CTRAIL_ROOT`）で選べます。出力のパスはルートからの相対で、
-渡す相対パスもルートから読みます。大文字と小文字だけが違うパスは、Windows と macOS では
+そのまま渡し返せます。コマンドラインでは、ルートの中のフォルダにいるとき、相対パス（と `.`）を
+シェルの補完どおりまずそのフォルダから読み、無ければルートから読みます。両方にあれば今いる
+フォルダのほうを取り、stderr にそう書きます。MCP のツールはいつもルートから読みます。大文字と小文字だけが違うパスは、Windows と macOS では
 同じファイル、Linux では別のファイルです。
 
 ## AI エージェントと使う
@@ -325,8 +341,26 @@ claude mcp add ctrail -- ctrail mcp
   `{"exclude": ["third_party/", "build/"]}`。書き方は `.gitignore` と同じです。
   同じファイルに、既定のビルドの設定（`"profile"`）と、`locks` に足すロックの関数（`"locks"`:
   `[{"func": "my_lock", "op": "acquire"}, {"func": "my_unlock", "op": "release"}]`）も書けます。
+  `op` は `acquire`、`release`、`try`、`release-all` のどれかで、項目には `class`（対にする
+  ロックの種類）、`arg`（ロックを指す引数の番号。既定 1、0 は引数を見ない）、成功で 0 を返す
+  try-lock なら `"success": "zero"` も書けます。`"include"`（-I の順のフォルダの並び）と
+  `"progress_window": false` も書けます。
   このファイルが読めないか JSON として壊れているときは、除外なしで答えずに、コマンドも
-  MCP サーバーもエラーで止まります。
+  MCP サーバーもエラー（行と桁つき）で止まります。知らない鍵（`"exlude"`。「もしかして」も
+  出します）、型の違う値、使えない `locks` の項目は効きません。各コマンドがそれを stderr に
+  書き、`status` も並べます。
+
+## 環境変数
+
+| 変数 | 意味 |
+|---|---|
+| `CTRAIL_ROOT` | `--root` が無いときのルート |
+| `CTRAIL_MAX_CHARS` | `--max-chars` の既定（0 は切らない。それ以外は 300 以上）。数でない値は、変数の名前を出してエラーにします |
+| `CTRAIL_PROGRESS_WINDOW` | `0`（または `off`、`false`、`no`）で、索引づくりの進み具合の窓を開かない |
+| `CTRAIL_CTAGS` | 使う ctags（既定は `PATH` か scoop のシムにある Universal Ctags） |
+| `CTRAIL_DEBUG` | 何か値があれば、エンジンの手順を stderr に出す |
+
+`ctrail -h` にも出ます。
 
 ルートの外、ネットワークや装置のパス、リンクを通ってツリーの外へ出る所を指す索引の
 項目は無視し、開きません。ネットワークには何も送りません。

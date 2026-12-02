@@ -13,12 +13,13 @@ import (
 
 // graphFlag は答えをグラフの記述で出す --format を足す（loc: 飛び先の一覧も選べる）。
 func (c *call) graphFlag() *string {
-	return c.fs.String("format", "", "print the answer as a graph: "+strings.Join(render.GraphFormats, " or ")+", or loc: one FILE:LINE:COL: text line per row, a jump list an editor can load (default: text)")
+	return c.choiceFlag("format", "", "print the answer as a graph: "+strings.Join(render.GraphFormats, " or ")+", or loc: one FILE:LINE:COL: text line per row, a jump list an editor can load (default: text)", false, append([]string{"text", "loc"}, render.GraphFormats...)...)
 }
 
 // locFlag は、一覧を返すコマンドに --format loc を足す。
 func (c *call) locFlag() *string {
-	return c.fs.String("format", "", "loc: print one FILE:LINE:COL: text line per row, a jump list an editor can load (default: text)")
+	// 値は先に確かめる（答えを探した後で断ると、待った時間が無駄になる）
+	return c.choiceFlag("format", "", "loc: print one FILE:LINE:COL: text line per row, a jump list an editor can load (default: text)", false, "text", "loc")
 }
 
 // emitList は format が空なら emit と同じ。loc なら飛び先の一覧を出す。
@@ -124,6 +125,7 @@ func (c *call) emitGraph(format string, v any, text func() string, graph func(st
 	case *c.asJSON:
 		return errors.New("--format and --json do not go together: pick one")
 	}
+	c.spin.end()
 	// 索引の注意はグラフのコメント行にする（後ろに素の行を足すと描けなくなる）
 	w := c.indexWarning(v)
 	c.warned = c.warned || w != ""

@@ -41,7 +41,7 @@ It calls these programs, so put them on `PATH`:
 
 | Program | Used for | Without it |
 |---|---|---|
-| [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) | text search, fallbacks | text search does not work |
+| [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) | text search, `logsite`, `sym`, fallbacks | a command that needs it stops with "ripgrep (rg) is not installed or not on PATH"; other answers that may be missing parts (pointer targets, wrapper macros, `#if` notes) end with a warning; `includes` and `includers` walk the tree themselves |
 | [GNU Global](https://www.gnu.org/software/global/) (`gtags`, `global`) | definitions, callers, references, structure map | slower text-based fallbacks, capped caller lists |
 | [Universal Ctags](https://ctags.io/) (`ctags`) | symbol name search, kinds, struct members and types | no `sym`, `members`, `value` or `hooks`; `typeof` and `targets` cannot follow a member (`a->b`) to its struct; `enum` and definitions come from gtags or text |
 
@@ -66,7 +66,7 @@ ctrail impact hand_state
 | `context NAME\|FILE:LINE` | one function in one answer: signature, comment, body (a long one keeps its key lines across the whole function: critical sections, locks, WAL and journal calls, error sites, gotos, returns and interesting calls, with the skipped line counts), the calls most worth following ranked first, where its pointer calls go, callers, types; a part that was cut or could not be read is marked partial or failed, not shown as empty (JSON `sections`); `--max-chars` shrinks the body first and keeps the top calls and callers; `context A B C` (up to 5 names) gives each of them, led by the call paths linking each name to the next |
 | `def NAME...` | where each name is defined (gtags → ctags → rg), functions first; `--at FILE:LINE` for what the name means there, `--info` for signature and comment |
 | `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
-| `search PATTERN` | text search (SJIS / EUC-JP decoded), each hit with its enclosing function and `#if` blocks; `--group func\|file\|dir` counts every hit per function, file or directory instead, `--files` lists only the files with counts |
+| `search PATTERN` | text search, hits in path and line order (so `--offset` pages are stable); a pattern with Japanese or other non-ASCII text is also looked for in Shift-JIS and EUC-JP files (the hit says `read as sjis`), each hit with its enclosing function and `#if` blocks; `--group func\|file\|dir` counts every hit per function, file or directory instead, `--files` lists only the files with counts |
 | `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes (also through `WRITE_ONCE`, `atomic_set`, `memcpy` and macros or short functions that write their argument; an address passed to a function whose body is not read is listed apart as "may write"), `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
 | `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes (with the value once macros are computed), `--value V` keeps the calls whose argument matches V as text, a regex or the same value (`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` also keeps `GIN_EXCLUSIVE`), `--held` the locks held at each call (with `--depth 2` or more, also the locks the callers above hold), `--group func|file|dir` counts the direct calls per function, file or directory instead of listing them; the first line gives the number of calls, functions and files. For a function-pointer variable (a hook), the calls made through it. Calls in yacc grammar actions count (the row names the rule); a struct tag of the same name, a `#define` body that only mentions it and an unregister call are not taken as calls or registrations; a `static` is reachable from a `.c` file that `#include`s it or that it `#include`s |
 | `callees NAME\|FILE:LINE[-END]` | what it calls (or a range of lines calls), each with its definition and how sure that is; `*` marks the ones worth reading (not logging or error-message helpers or short getters); calls through function pointers come with the functions they can reach |
@@ -80,7 +80,7 @@ ctrail impact hand_state
 | `hooks [DIR\|FILE]` | the global and static function-pointer variables declared there, with every call through them and every place they are set or saved |
 | `symbols FILE` | the functions in a file with their line ranges, then its structs, typedefs, macros, globals and prototypes |
 | `read FILE[:START[-END]]` | lines of a file, decoded |
-| `logsite "TEXT"` | from a pasted log line, error message or format string to the source lines that print it, best first |
+| `logsite "TEXT"` | from a pasted log line, error message or format string to the source lines that print it, best first; Japanese messages and Shift-JIS / EUC-JP sources work too. A level written in the line (`ERROR:`) ranks the sites that print at that level above those that print at another (a `FATAL` exit of a tool); `--group dir\|file\|func` counts the places per folder, file or function when many print the same text |
 | `stack [TEXT]` | from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg / Visual Studio, addr2line, or plain names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next: directly, through a wrapper macro, a function pointer, or a function missing from the stack (probably inlined); the links it cannot connect are listed at the end |
 | `ifdef FILE:LINE` | the `#if` blocks around a line; with a build profile, whether each one is on, off or not decided |
 | `states VAR` | a state variable as a transition table, including states set through `WRITE_ONCE` or a macro that assigns its argument (`--type T` for one struct's member) |
@@ -108,6 +108,20 @@ one of several same-named static functions.
 A command that could not search (cancelled, timed out, an invalid regex, ripgrep failing)
 fails with exit code 1 and the reason, including ripgrep's error output (up to 4 KB); an empty
 answer always means nothing was found. A list cut by a limit says so (JSON `truncated`).
+
+Exit codes: 0 when the command answered, including "nothing found" and an unknown name (the answer
+says `NAME: no definition` with close names, in every command); 1 when it could not search (the
+reason is on stderr as `error: ...`); 2 for a usage error (a missing argument, an unknown flag, or
+a value a flag does not take, such as `--kind function`), checked before any work starts.
+Writing into a pipe that closed early (`ctrail --json callers x | head -1`) is not an error.
+
+Flag names follow one convention: `--limit N` caps the rows (`--top` and `--max` still work
+where they were), and `--dir DIR` narrows to a folder (the commands that take a `DIR` argument,
+`unused`, `cycles`, `hooks`, `hubs` and `structure`, accept `--dir` too). In JSON, an answer that
+reports its time as `elapsed` (`"1.569s"`) also has `elapsed_ms` (a number).
+
+In a terminal, a question that takes more than a second shows a line on stderr with the time so
+far, erased before the answer; nothing is shown when the output goes to a pipe or a program.
 
 ### C++ qualified names
 
@@ -178,8 +192,10 @@ first line; lines that are not locations start with `#`; a caller row points at 
 
 The root is the current folder or the nearest one above it with `GTAGS`, `tags` or `.ctrail`;
 only if there is none, the nearest with `.git`. Pass `--root DIR` (or set `CTRAIL_ROOT`) to
-choose. Paths in the output are relative to it, and
-relative paths you pass are read from it. Paths that differ only in case are the same file on
+choose. Paths in the output are relative to it, and you can pass them back as they are. On the
+command line, when you stand in a folder inside the root, a relative path (and `.`) is read from
+that folder first, as your shell completes it, then from the root; when both have it, the current
+folder wins and a note on stderr says so. MCP tools always read paths from the root. Paths that differ only in case are the same file on
 Windows and macOS, and different files on Linux.
 
 ## With an AI agent
@@ -336,9 +352,27 @@ as a tool error, not as an empty answer.
 - `.ctrail/config.json` (optional, yours to write) excludes paths from every question:
   `{"exclude": ["third_party/", "build/"]}`, in `.gitignore` syntax. The same file can hold
   a default build `"profile"` and extra lock functions for `locks` under `"locks"`
-  (`[{"func": "my_lock", "op": "acquire"}, {"func": "my_unlock", "op": "release"}]`).
+  (`[{"func": "my_lock", "op": "acquire"}, {"func": "my_unlock", "op": "release"}]`; `op` is
+  `acquire`, `release`, `try` or `release-all`, and an entry may add `class` (locks that pair
+  up), `arg` (which argument names the lock, default 1, 0 for none) and `"success": "zero"`
+  for a try-lock that returns 0 on success), the `-I` search order under `"include"` (a list of
+  folders) and `"progress_window": false`.
   If the file cannot be read or is not valid JSON, the command and the MCP server stop with
-  an error instead of answering without the exclusions.
+  an error (with the line and column) instead of answering without the exclusions. An unknown
+  key (`"exlude"`, with a "did you mean"), a value of the wrong type or a `locks` entry that
+  cannot be used is not applied; each command says so on stderr, and `status` lists it.
+
+## Environment
+
+| Variable | Meaning |
+|---|---|
+| `CTRAIL_ROOT` | the root, when `--root` is not given |
+| `CTRAIL_MAX_CHARS` | the default of `--max-chars` (0 = no limit, else at least 300); a value that is not a number is an error that names the variable |
+| `CTRAIL_PROGRESS_WINDOW` | `0` (or `off`, `false`, `no`) never opens the index progress window |
+| `CTRAIL_CTAGS` | the ctags program to use (default: Universal Ctags on `PATH` or in scoop's shims) |
+| `CTRAIL_DEBUG` | any value: log the engine's steps to stderr |
+
+`ctrail -h` lists them too.
 
 Index entries that point outside the root, to a network or device path, or out through a
 link are ignored and never opened. It sends nothing over the network.

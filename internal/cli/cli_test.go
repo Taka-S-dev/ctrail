@@ -89,7 +89,7 @@ func TestBadFlagIsAUsageError(t *testing.T) {
 	if code := Main([]string{"read", "a.c", "--bogus"}, &out, &errOut); code != 2 {
 		t.Errorf("exit code = %d, want 2", code)
 	}
-	if n := strings.Count(errOut.String(), "flag provided but not defined"); n != 1 {
+	if n := strings.Count(errOut.String(), "unknown flag --bogus"); n != 1 {
 		t.Errorf("the error was printed %d times:\n%s", n, errOut.String())
 	}
 }
@@ -142,4 +142,53 @@ func TestFitWithWarningCountsTheWarning(t *testing.T) {
 	if got := fitWithWarning("short\n", w, 0, ""); got != "short\n"+w+"\n" {
 		t.Errorf("no limit: %q", got)
 	}
+}
+
+// 使い方: CMD -h と help CMD は stdout に、--flag の形で、例と共通のフラグを分けて出す。
+// 打ち間違いには「もしかして」を 1 行だけ出し、使い方を全部は出さない
+func TestHelpAndTypos(t *testing.T) {
+	run := func(args ...string) (string, string, int) {
+		var out, errb bytes.Buffer
+		rc := Main(args, &out, &errb)
+		return out.String(), errb.String(), rc
+	}
+	for _, args := range [][]string{{"callers", "-h"}, {"help", "callers"}} {
+		out, errs, rc := run(args...)
+		if rc != 0 || errs != "" || !strings.Contains(out, "usage: ctrail callers NAME") || !strings.Contains(out, "example:\n  ctrail callers") ||
+			!strings.Contains(out, "  --depth N ") || !strings.Contains(out, "global flags") || strings.Contains(out, "\n  -depth") {
+			t.Errorf("%v: rc=%d stderr=%q\n%s", args, rc, errs, out)
+		}
+		// 共通のフラグの前に置いた値を既定として出さない
+		if strings.Contains(out, `(default "`) {
+			t.Errorf("%v echoes a value as a default:\n%s", args, out)
+		}
+	}
+	if out, _, rc := run("--version"); rc != 0 || out != "ctrail "+Version+"\n" {
+		t.Errorf("--version: rc=%d %q", rc, out)
+	}
+	if _, errs, rc := run("caller", "x"); rc != 2 || !strings.Contains(errs, "did you mean callers?") || len(errs) > 200 {
+		t.Errorf("caller: rc=%d %q", rc, errs)
+	}
+	if _, errs, rc := run("callers", "x", "--dept", "2"); rc != 2 || !strings.Contains(errs, "did you mean --depth?") || len(errs) > 200 {
+		t.Errorf("--dept: rc=%d %q", rc, errs)
+	}
+	// 一覧の行は 110 桁に収める
+	out, _, _ := run("-h")
+	for _, l := range strings.Split(out, "\n") {
+		if len(l) > 110 {
+			t.Errorf("long line in the command list: %q", l)
+		}
+	}
+	// どのコマンドにも例がある
+	for _, c := range commands {
+		if examples[c.name] == "" || shorts[c.name] == "" {
+			t.Errorf("%s has no example or no short summary", c.name)
+		}
+	}
+}
+
+func runArgs(args ...string) (string, string, int) {
+	var out, errb bytes.Buffer
+	rc := Main(args, &out, &errb)
+	return out.String(), errb.String(), rc
 }

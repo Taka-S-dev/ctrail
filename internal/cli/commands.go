@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -62,6 +63,8 @@ func cmdIndex(ctx context.Context, c *call) error {
 	}
 	r := e.Index(ctx, opt, pp.update)
 	pp.close()
+	files := e.CountSourceFiles()
+	r.Files = &files
 	if err := c.emit(r, func() string { return render.Index(r) }); err != nil {
 		return err
 	}
@@ -89,6 +92,7 @@ func cmdDef(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	*file, *dir, *at = c.localPath(*file), c.localPath(*dir), c.localLoc(*at, true)
 	if *at != "" {
 		af, al, _ := splitLoc(*at)
 		if al < 1 {
@@ -131,7 +135,8 @@ func cmdDef(ctx context.Context, c *call) error {
 }
 
 func cmdSym(ctx context.Context, c *call) error {
-	kind := c.fs.String("kind", "", "only this kind: func, define, typedef, struct, enum, enum_member, member, var, union")
+	kind := c.choiceFlag("kind", "", "only this kind: func, define, typedef, struct, enum, enum_member, member, var, union", false,
+		"func", "define", "typedef", "struct", "enum", "enum_member", "member", "var", "union")
 	cs := c.fs.Bool("case", false, "case-sensitive (default: ignore case)")
 	limit := c.fs.Int("limit", 50, "most results (max 200)")
 	path := c.fs.String("path", "", "only symbols whose path contains this")
@@ -141,6 +146,9 @@ func cmdSym(ctx context.Context, c *call) error {
 	}
 	if err := c.need(1, "sym PATTERN [--kind K] [--case] [--limit N] [--path P]"); err != nil {
 		return err
+	}
+	if _, err := regexp.Compile(c.pos[0]); err != nil {
+		return c.badArg("invalid pattern: " + err.Error())
 	}
 	e, err := c.engine()
 	if err != nil {
@@ -165,7 +173,7 @@ func cmdSearch(ctx context.Context, c *call) error {
 	c.fs.IntVar(&o.Context, "context", 0, "lines of context around each hit (0-8)")
 	c.fs.IntVar(&o.Limit, "limit", 100, "most hits (0 = all)")
 	c.fs.IntVar(&o.Offset, "offset", 0, "skip this many hits (paging)")
-	group := c.fs.String("group", "", "count the hits per func, file or dir instead of listing them (all hits are counted; --limit caps the groups shown)")
+	group := c.choiceFlag("group", "", "count the hits per func, file or dir instead of listing them (all hits are counted; --limit caps the groups shown)", false, "func", "file", "dir")
 	files := c.fs.Bool("files", false, "list only the files with their hit counts (--group file without the first hit)")
 	format := c.locFlag()
 	if err := c.parse(); err != nil {
@@ -179,6 +187,7 @@ func cmdSearch(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	o.Dir = c.localPath(o.Dir)
 	if *group != "" || *files {
 		by := *group
 		if *files {
@@ -205,7 +214,7 @@ func cmdRefs(ctx context.Context, c *call) error {
 	c.fs.BoolVar(&o.Assign, "assign", false, "only lines that write NAME (=, +=, ++, WRITE_ONCE, atomic_set, memcpy, macros that write it, ...)")
 	c.fs.BoolVar(&o.Read, "read", false, "only lines that read NAME (x++ and x += 1 read and write, &x takes the address); each line is marked")
 	c.fs.StringVar(&o.Filter, "filter", "", "narrow before the cap: space = AND, -word excludes, path:x matches the path")
-	c.fs.StringVar(&o.Group, "group", "", "count per value, func or file instead of listing; two levels like value,func")
+	c.choiceVar(&o.Group, "group", "", "count per value, func or file instead of listing; two levels like value,func", true, "value", "func", "file")
 	c.fs.IntVar(&o.Sample, "sample", 1, "locations to show per group (0-2)")
 	c.fs.StringVar(&o.Type, "type", "", "only uses as a member of this struct or typedef (follows each receiver's type)")
 	c.fs.BoolVar(&o.Global, "global", false, "only uses as a variable, leaving out struct members of the same name")
@@ -218,11 +227,15 @@ func cmdRefs(ctx context.Context, c *call) error {
 	if err := c.need(1, "refs NAME [flags]"); err != nil {
 		return err
 	}
+	if o.Limit < 0 {
+		return c.badArg("--limit must be 0 or more")
+	}
 	o.Word = c.pos[0]
 	e, err := c.engine()
 	if err != nil {
 		return err
 	}
+	o.Dir = c.localPath(o.Dir)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -259,10 +272,19 @@ func cmdCallers(ctx context.Context, c *call) error {
 	if err := render.CheckCallersGroup(*group); err != nil {
 		return usageError("callers NAME --group func|file|dir")
 	}
+	switch {
+	case *depth < 1:
+		return c.badArg("--depth must be 1 or more")
+	case *arg < 0 || *arg == 0 && c.flagGiven("arg"):
+		return c.badArg("--arg counts arguments from 1")
+	case *value != "" && *arg == 0:
+		return c.badArg("--value needs --arg N (the argument to compare)")
+	}
 	e, err := c.engine()
 	if err != nil {
 		return err
 	}
+	*dir = c.localPath(*dir)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -305,6 +327,10 @@ func cmdCallees(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	if err := c.checkLine(e, c.pos[0]); err != nil {
+		return err
+	}
+	o.File = c.localPath(o.File)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -321,6 +347,7 @@ func cmdPath(ctx context.Context, c *call) error {
 	dir := c.fs.String("dir", "", "only through code under this directory")
 	all := c.fs.Bool("all", false, "several paths that differ in at least one function, shortest first")
 	most := c.fs.Int("max", 3, "with --all: most paths to return (max 10)")
+	c.fs.IntVar(most, "limit", 3, "same as --max")
 	format := c.graphFlag()
 	prof := c.profileFlags()
 	if err := c.parse(); err != nil {
@@ -333,6 +360,7 @@ func cmdPath(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	*dir = c.localPath(*dir)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -382,6 +410,7 @@ func cmdImpact(ctx context.Context, c *call) error {
 		if err != nil {
 			return err
 		}
+		o.Dir = c.localPath(o.Dir)
 		if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 			return err
 		}
@@ -400,6 +429,7 @@ func cmdImpact(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	o.Dir = c.localPath(o.Dir)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -444,6 +474,10 @@ func cmdBody(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	if err := c.checkLine(e, c.pos[0]); err != nil {
+		return err
+	}
+	o.File = c.localPath(o.File)
 	r, err := e.FuncBody(ctx, o)
 	if err != nil {
 		return err
@@ -471,6 +505,10 @@ func cmdRaises(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	if err := c.checkLine(e, c.pos[0]); err != nil {
+		return err
+	}
+	o.File = c.localPath(o.File)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -501,6 +539,10 @@ func cmdExits(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	if err := c.checkLine(e, c.pos[0]); err != nil {
+		return err
+	}
+	o.File = c.localPath(o.File)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -522,6 +564,7 @@ func cmdSymbols(_ context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	c.pos[0] = c.localPath(c.pos[0])
 	r, err := e.Symbols(c.pos[0])
 	if err != nil {
 		return err
@@ -544,6 +587,7 @@ func cmdRead(_ context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	file = c.localPath(file)
 	r, err := e.Read(file, start, end)
 	if err != nil {
 		return err
@@ -567,6 +611,10 @@ func cmdIfdef(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	if err := c.checkLine(e, c.pos[0]); err != nil {
+		return err
+	}
+	file = c.localPath(file)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -592,6 +640,7 @@ func cmdStates(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	*dir = c.localPath(*dir)
 	r, err := e.StatesOf(ctx, c.pos[0], *typ, *dir, *glob)
 	if err != nil {
 		return err
@@ -600,7 +649,9 @@ func cmdStates(ctx context.Context, c *call) error {
 }
 
 func cmdStructure(ctx context.Context, c *call) error {
+	c.dirAlias()
 	top := c.fs.Int("top", 0, "rows per list (default 40 edges; 100 symbols with --from/--to)")
+	c.fs.IntVar(top, "limit", 0, "same as --top")
 	build := c.fs.Bool("build", false, "build the map (reads the whole gtags index)")
 	depth := c.fs.Int("depth", 0, "fold the whole-tree map at this directory depth (0 = automatic)")
 	files := c.fs.Bool("files", false, "with FOCUS: list the files inside it one by one")
@@ -613,6 +664,9 @@ func cmdStructure(ctx context.Context, c *call) error {
 	if len(c.pos) > 0 {
 		o.Focus = c.pos[0]
 	}
+	if err := c.scopeFlag(&o.Focus); err != nil {
+		return err
+	}
 	if len(c.pos) > 1 {
 		return usageError("structure [FOCUS] [--depth N] [--files] [--from A --to B]: one FOCUS only (got " + strings.Join(c.pos, " ") + ")")
 	}
@@ -624,6 +678,7 @@ func cmdStructure(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	o.Focus = c.localPath(o.Focus)
 	if *build {
 		if err := e.BuildStructure(ctx, func(s string) { fmt.Fprintln(os.Stderr, s) }); err != nil {
 			return err
@@ -653,7 +708,7 @@ func cmdMCP(ctx context.Context, c *call) error {
 func cmdMembers(ctx context.Context, c *call) error {
 	o := engine.MembersOptions{}
 	c.fs.BoolVar(&o.Layout, "layout", false, "estimate each member's offset and size (natural alignment; stops at a member of unknown size)")
-	c.fs.StringVar(&o.ABI, "abi", "lp64", "ABI for --layout: lp64 (64-bit Linux/macOS), ilp32 (32-bit x86), llp64 (64-bit Windows)")
+	c.choiceVar(&o.ABI, "abi", "lp64", "ABI for --layout: lp64 (64-bit Linux/macOS), ilp32 (32-bit x86), llp64 (64-bit Windows)", false, "lp64", "ilp32", "llp64")
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -687,6 +742,7 @@ func cmdTypeOf(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	file = c.localPath(file)
 	r, err := e.TypeOf(ctx, file, line, strings.Join(c.pos[1:], ""))
 	if err != nil {
 		return err
@@ -717,6 +773,7 @@ func cmdTargets(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	o.File, o.Dir = c.localPath(o.File), c.localPath(o.Dir)
 	r, err := e.Targets(ctx, o)
 	if err != nil {
 		return err
@@ -752,6 +809,10 @@ func cmdIncludes(reverse bool) func(context.Context, *call) error {
 		e, err := c.engine()
 		if err != nil {
 			return err
+		}
+		c.pos[0] = c.localPath(c.pos[0])
+		if dir != nil {
+			*dir = c.localPath(*dir)
 		}
 		var r engine.IncludesResult
 		if reverse {
@@ -859,6 +920,9 @@ func cmdValue(ctx context.Context, c *call) error {
 	if err := c.need(1, "value N [--prefix P] [--bits]"); err != nil {
 		return err
 	}
+	if _, err := engine.ParseValue(c.pos[0]); err != nil {
+		return c.badArg(err.Error())
+	}
 	e, err := c.engine()
 	if err != nil {
 		return err
@@ -884,6 +948,13 @@ func cmdContext(ctx context.Context, c *call) error {
 	e, err := c.engine()
 	if err != nil {
 		return err
+	}
+	if err := c.checkLine(e, c.pos[0]); err != nil {
+		return err
+	}
+	file = c.localPath(file)
+	for i, p := range c.pos {
+		c.pos[i] = c.localLoc(p, true)
 	}
 	if len(c.pos) > 1 {
 		r, err := e.ContextMany(ctx, c.pos)
@@ -911,6 +982,7 @@ func cmdContext(ctx context.Context, c *call) error {
 }
 
 func cmdUnused(ctx context.Context, c *call) error {
+	c.dirAlias()
 	global := c.fs.Bool("global", false, "functions with external linkage that nothing in the whole tree uses (reads the gtags reference index)")
 	format := c.locFlag()
 	if err := c.parse(); err != nil {
@@ -920,10 +992,14 @@ func cmdUnused(ctx context.Context, c *call) error {
 	if len(c.pos) > 0 {
 		scope = c.pos[0]
 	}
+	if err := c.scopeFlag(&scope); err != nil {
+		return err
+	}
 	e, err := c.engine()
 	if err != nil {
 		return err
 	}
+	scope = c.localPath(scope)
 	r, err := e.UnusedWith(ctx, scope, *global)
 	if err != nil {
 		return err
@@ -936,10 +1012,11 @@ func cmdLogsite(ctx context.Context, c *call) error {
 	c.fs.StringVar(&o.Dir, "dir", "", "only sources under this directory")
 	c.fs.IntVar(&o.Limit, "limit", 10, "most places to show (max 50)")
 	format := c.locFlag()
+	c.choiceVar(&o.Group, "group", "", "count the places per dir, file or func instead of listing them (when many places print the same text)", false, "dir", "file", "func")
 	if err := c.parse(); err != nil {
 		return err
 	}
-	if err := c.need(1, "logsite \"TEXT\" [--dir D] [--limit N]"); err != nil {
+	if err := c.need(1, "logsite \"TEXT\" [--dir D] [--limit N] [--group dir|file|func]"); err != nil {
 		return err
 	}
 	// 引用符で包まずに渡された文も、空白でつないで 1 つの文として読む
@@ -948,6 +1025,7 @@ func cmdLogsite(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	o.Dir = c.localPath(o.Dir)
 	r, err := e.Logsite(ctx, o)
 	if err != nil {
 		return err
@@ -957,6 +1035,7 @@ func cmdLogsite(ctx context.Context, c *call) error {
 }
 
 func cmdCycles(ctx context.Context, c *call) error {
+	c.dirAlias()
 	includes := c.fs.Bool("includes", false, "#include cycles instead of recursion")
 	format := c.graphFlag()
 	if err := c.parse(); err != nil {
@@ -966,10 +1045,14 @@ func cmdCycles(ctx context.Context, c *call) error {
 	if len(c.pos) > 0 {
 		scope = c.pos[0]
 	}
+	if err := c.scopeFlag(&scope); err != nil {
+		return err
+	}
 	e, err := c.engine()
 	if err != nil {
 		return err
 	}
+	scope = c.localPath(scope)
 	var r engine.CyclesResult
 	if *includes {
 		r, err = e.IncludeCycles(ctx, scope)
@@ -983,9 +1066,11 @@ func cmdCycles(ctx context.Context, c *call) error {
 }
 
 func cmdHubs(ctx context.Context, c *call) error {
+	c.dirAlias()
 	headers := c.fs.Bool("headers", false, "rank headers by how many source files include them instead of functions")
 	top := c.fs.Int("top", 20, "rows per list")
 	format := c.locFlag()
+	c.fs.IntVar(top, "limit", 20, "same as --top")
 	if err := c.parse(); err != nil {
 		return err
 	}
@@ -993,10 +1078,14 @@ func cmdHubs(ctx context.Context, c *call) error {
 	if len(c.pos) > 0 {
 		scope = c.pos[0]
 	}
+	if err := c.scopeFlag(&scope); err != nil {
+		return err
+	}
 	e, err := c.engine()
 	if err != nil {
 		return err
 	}
+	scope = c.localPath(scope)
 	if *headers {
 		r, err := e.HeaderHubs(ctx, scope, *top)
 		if err != nil {
@@ -1025,6 +1114,10 @@ func cmdLocks(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
+	if err := c.checkLine(e, c.pos[0]); err != nil {
+		return err
+	}
+	file = c.localPath(file)
 	r, err := e.LocksWith(ctx, engine.LocksOptions{Word: word, File: file, Line: line, All: *all})
 	if err != nil {
 		return err
@@ -1090,6 +1183,7 @@ func runExpand(ctx context.Context, c *call, arg string, xo *expandOpts) error {
 	}
 	o := engine.ExpandOptions{Expr: arg, Use: xo.use, Depth: *xo.depth, Keep: xo.keep}
 	if f, line, end := splitLoc(arg); line > 0 && end == 0 {
+		f = c.localPath(f)
 		if fi, err := os.Stat(e.Abs(f)); err == nil && !fi.IsDir() {
 			o.Expr, o.File, o.Line = "", f, line
 		}
@@ -1102,6 +1196,7 @@ func runExpand(ctx context.Context, c *call, arg string, xo *expandOpts) error {
 }
 
 func cmdHooks(ctx context.Context, c *call) error {
+	c.dirAlias()
 	prof := c.markProfileFlags()
 	if err := c.parse(); err != nil {
 		return err
@@ -1110,10 +1205,14 @@ func cmdHooks(ctx context.Context, c *call) error {
 	if len(c.pos) > 0 {
 		scope = c.pos[0]
 	}
+	if err := c.scopeFlag(&scope); err != nil {
+		return err
+	}
 	e, err := c.engine()
 	if err != nil {
 		return err
 	}
+	scope = c.localPath(scope)
 	if ctx, err = c.withProfile(ctx, e, prof); err != nil {
 		return err
 	}
@@ -1122,4 +1221,25 @@ func cmdHooks(ctx context.Context, c *call) error {
 		return err
 	}
 	return c.emit(r, func() string { return render.Hooks(r) })
+}
+
+// checkLine は FILE:LINE（FILE:A-B）の行が 1 からファイルの行数までにあるかを見る。外なら
+// 使い方の誤り（行 0 を名前として探したり、ファイルの後ろを「#if の外」と答えたりしない）。
+// ファイルが読めなければ何も言わない（コマンドが自分で言う）。
+func (c *call) checkLine(e *engine.Engine, arg string) error {
+	if !reLoc.MatchString(arg) {
+		return nil
+	}
+	file, start, end := splitLoc(arg)
+	if start < 1 {
+		return c.badArg(arg + ": line numbers start at 1")
+	}
+	ft, err := e.Read(c.localPath(file), 1, 1)
+	if err != nil {
+		return nil
+	}
+	if start > ft.Total || end > ft.Total {
+		return c.badArg(fmt.Sprintf("%s has %d lines; %s is past the end", file, ft.Total, arg))
+	}
+	return nil
 }

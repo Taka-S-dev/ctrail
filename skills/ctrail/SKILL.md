@@ -200,7 +200,9 @@ Rows in `callers`, `callees`, `refs`, `path` and `impact` carry markers:
 When the report has a log or error message, start with `logsite "TEXT"`, not grep: it gives
 the lines that print it, best first, each with its function, the `when` conditions and `#if`.
 Many places tied for the best score mean the same text is printed from several sites: ask for
-the lines logged with it (detail, context) and run `logsite` on those, or narrow with `--dir`.
+the lines logged with it (detail, context) and run `logsite` on those, count them per folder
+with `--group dir`, or narrow with `--dir`. Keep the level (`ERROR:`) in the pasted line: sites
+that print at another level rank lower.
 
 When the report has a backtrace (gdb `bt`, a sanitizer report, a kernel oops, a Windows call
 stack), paste it into `stack` first. Each frame is mapped to its definition (a same-named
