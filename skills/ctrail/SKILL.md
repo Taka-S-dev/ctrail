@@ -66,7 +66,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | Where does a call through `s->ops->read(...)` go? | `callees F` already names up to 5 targets per call; `targets FILE:LINE` for all of them, or `targets read --type OPS` |
 | What is stored in this hook variable / who calls through it? | `targets HOOK` / `callers HOOK` |
 | How does `A` reach `B`? | `path A B` — not `callers --depth N`; `path A B --all` for other routes (up to `--max`, default 3) |
-| Who uses / writes / reads this field, global or macro? | `refs NAME` / `refs NAME --assign` / `refs NAME --read`; `--receiver 'MyProc'` for uses through one receiver; `--type T` for the member of one struct (`refs state --assign --type OSSL_STATEM`), `--global` for the variable without same-named members |
+| Who uses / writes / reads this field, global or macro? | `refs NAME` / `refs NAME --assign` / `refs NAME --read`; `--receiver 'MyProc'` for uses through one receiver (embedded members such as `MyProc->vxid.lxid` included, `MyProc->next->x` not); `--type T` for the member of one struct (`refs state --assign --type OSSL_STATEM`), `--global` for the variable without same-named members |
 | Which value is set by whom? | `refs NAME --group value,func` (with `--type T` for one struct's member) |
 | What fields does this struct have? | `members TYPE` (declaration order, typedefs followed; `fp` = function pointer) |
 | Offsets / size of a struct, padding | `members TYPE --layout` (`--abi ilp32` or `llp64`); an estimate |
@@ -86,6 +86,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | Read one case of a huge switch | `body F --at 120,340` |
 | Which locks does `F` take, and is one left held? | `locks F` |
 | Which locks are held when `F` is called (`F` ends in `_locked`)? | `callers F --held` |
+| Who writes this field, and under which lock? | `refs NAME --assign --type T --held` |
 | Does an error path leak memory, a reference or a handle? | `exits F` (`--pair my_get:my_put` for your own pairs) |
 | How can `F` fail? Which errors can it end in? | `raises F` (`--level ERROR,PANIC`; `--depth` up to 5) |
 | Which hooks (function-pointer variables) exist here, and who sets them? | `hooks DIR` |
@@ -351,7 +352,8 @@ left out of the links. `next:` skips an error-report function entered through a 
   (`START_CRIT_SECTION`) are held states too. Calls to macros and getters are left out of the
   call list unless `--all`. A lock API or another begin/end pair can be added under `"locks"`
   in `.ctrail/config.json` (`"arg": 0` for a pair without an argument). `callers F --held
-  --depth 2` also shows the locks held by the callers above. Read the lines before reporting
+  --depth 2` also shows the locks held by the callers above. `refs NAME --held` marks each
+  line with the locks held there. Read the lines before reporting
   a leaked lock.
 - **`exits`** pairs acquires with releases by name (malloc/free, get/put, open/close, lock
   pairs, `X_new`/`X_free`). A flagged path is a candidate: it is not flagged when it is the

@@ -218,7 +218,8 @@ func cmdRefs(ctx context.Context, c *call) error {
 	c.fs.IntVar(&o.Sample, "sample", 1, "locations to show per group (0-2)")
 	c.fs.StringVar(&o.Type, "type", "", "only uses as a member of this struct or typedef (follows each receiver's type)")
 	c.fs.BoolVar(&o.Global, "global", false, "only uses as a variable, leaving out struct members of the same name")
-	c.fs.StringVar(&o.Receiver, "receiver", "", "only member uses through this receiver expression (MyProc keeps MyProc->x, not w->x; a trailing * matches a prefix)")
+	c.fs.BoolVar(&o.Held, "held", false, "mark each line with the locks held there (read inside the function, as `locks` does; asserted locks included)")
+	c.fs.StringVar(&o.Receiver, "receiver", "", "only member uses through this receiver expression (MyProc keeps MyProc->x and MyProc->sub.x, not w->x or MyProc->next->x; with --assign/--read the written/read use decides; a trailing * matches a prefix)")
 	prof := c.profileFlags()
 	format := c.locFlag()
 	if err := c.parse(); err != nil {

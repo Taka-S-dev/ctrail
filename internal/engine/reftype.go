@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -121,6 +122,9 @@ func (e *Engine) writtenOwners(absFile string, line int, text, member string, mo
 		before := strings.TrimRight(text[:p], " \t")
 		if !strings.HasSuffix(before, "->") && !strings.HasSuffix(before, ".") {
 			if typ, isArg := w.MemberNameArg(text, p, member); isArg {
+				if typ == "" && (defineParam(text, member) || search.LocalNameAt(e.Root, absFile, line, member)) {
+					continue // マクロの引数の名前、同じ名前のローカル変数（`IsValid(lxid)`）
+				}
 				members++
 				if typ != "" {
 					if ow, _, found := search.StructMembers(e.Root, typ); found {
@@ -137,6 +141,24 @@ func (e *Engine) writtenOwners(absFile string, line int, text, member string, mo
 		}
 	}
 	return owners, members, true
+}
+
+// reDefineParams は関数形のマクロの定義の行の、引数の並び。
+var reDefineParams = regexp.MustCompile(`^\s*#\s*define\s+[A-Za-z_]\w*\(([^)]*)\)`)
+
+// defineParam は text が関数形のマクロの定義で、name がその引数の名前か
+// （`#define IsValid(lxid) ((lxid) != 0)` の lxid はメンバーではない）。
+func defineParam(text, name string) bool {
+	m := reDefineParams.FindStringSubmatch(text)
+	if m == nil {
+		return false
+	}
+	for _, p := range strings.Split(m[1], ",") {
+		if strings.TrimSpace(p) == name {
+			return true
+		}
+	}
+	return false
 }
 
 // filterRefsByType は refs のうち、型 owner の member への参照だけを残す。
@@ -173,7 +195,7 @@ func (e *Engine) refOfType(absFile string, line int, text, member, owner string,
 		}
 		unsure := false
 		for _, o := range owners {
-			if o == owner {
+			if e.ownerMatch(o, owner) {
 				return typeMatch
 			}
 			if o == "" {
@@ -191,10 +213,90 @@ func (e *Engine) refOfType(absFile string, line int, text, member, owner string,
 		return typeOther
 	case o == "":
 		return typeUnsure
-	case o == owner:
+	case e.ownerMatch(o, owner):
 		return typeMatch
 	}
 	return typeOther
+}
+
+// isAnonStruct は ctags が名前の無い struct / union に付ける仮の名前（__anon<16進>）か。
+func isAnonStruct(name string) bool { return strings.HasPrefix(name, "__anon") }
+
+// ownerMatch は、出現の持ち主 o が --type の owner に合うか。名前の無い入れ子の struct
+// （PGPROC の `struct { ... } vxid;` の中の lxid）は、名前で指せないので、それを持つ owner の
+// メンバーとして数える。名前の付いた型の struct（`VirtualTransactionId vxid`）は別の型なので
+// 数えない（その型で聞けばよい）。
+func (e *Engine) ownerMatch(o, owner string) bool {
+	if o == owner {
+		return true
+	}
+	if o == "" || owner == "" || !isAnonStruct(o) {
+		return false
+	}
+	return e.anonWithin(owner, o, 4)
+}
+
+// anonWithin は owner の中に、名前の無い入れ子の struct として anon があるか（depth 段まで）。
+func (e *Engine) anonWithin(owner, anon string, depth int) bool {
+	if depth == 0 {
+		return false
+	}
+	_, ms, ok := search.StructMembers(e.Root, owner)
+	if !ok {
+		return false
+	}
+	for _, m := range ms {
+		t, ok := search.ResolveStructName(e.Root, m.Type)
+		if !ok || !isAnonStruct(t) {
+			continue
+		}
+		if t == anon || e.anonWithin(t, anon, depth-1) {
+			return true
+		}
+	}
+	return false
+}
+
+// typeOwner は --type の指定を struct の名前にする。`PGPROC.vxid`（`->` でもよい）は、PGPROC の
+// メンバー vxid の型（名前の無い struct でもよい）。label は表示に使う名前（名前の無い struct
+// なら指定のまま）。辿れなければ err。
+func (e *Engine) typeOwner(typ string) (owner, label string, err error) {
+	typ = strings.TrimSpace(typ)
+	path := strings.Split(strings.ReplaceAll(typ, "->", "."), ".")
+	owner = strings.TrimSpace(path[0])
+	if ow, _, ok := search.StructMembers(e.Root, owner); ok {
+		owner = ow
+	}
+	if len(path) == 1 {
+		return owner, owner, nil
+	}
+	for _, name := range path[1:] {
+		name = strings.TrimSpace(name)
+		_, ms, ok := search.StructMembers(e.Root, owner)
+		if !ok {
+			return "", "", errors.New("--type " + typ + ": the members of " + owner + " are not known")
+		}
+		next := ""
+		for _, m := range ms {
+			if m.Name == name {
+				if t, ok := search.ResolveStructName(e.Root, m.Type); ok {
+					next = t
+				} else {
+					return "", "", errors.New("--type " + typ + ": " + owner + "." + name + " is not a struct or union (" + strings.TrimSpace(m.Type) + ")")
+				}
+				break
+			}
+		}
+		if next == "" {
+			return "", "", errors.New("--type " + typ + ": " + owner + " has no member " + name)
+		}
+		owner = next
+	}
+	label = owner
+	if isAnonStruct(owner) {
+		label = typ
+	}
+	return owner, label, nil
 }
 
 // ---- 同じ名前のメンバーと変数 ----

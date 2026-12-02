@@ -28,6 +28,8 @@ type RefOptions struct {
 	// Receiver を渡すと、メンバーとしての使用のうち、受け手の式がそれに合うものだけを残す
 	// （`MyProc` なら `MyProc->lwWaiting`。末尾の * は前方一致）
 	Receiver string
+	// Held は、行ごとにその行で持っているロックを付けること（locks と同じ読み方。一覧のときだけ）
+	Held bool
 }
 
 const errReceiverGlobal = "--global keeps the variable, --receiver keeps member uses through one expression; pass one"
@@ -54,6 +56,9 @@ type Ref struct {
 	// Via は呼び出しを通して書き込んでいる（書くかもしれない）ときの、呼んでいる名前
 	// （WRITE_ONCE、ItemPointerSet）
 	Via string `json:"via,omitempty"`
+	// Held は --held のときの、その行で持っているロック（末尾の ? は一部の道でだけ。
+	// 関数の外の行は nil）
+	Held []string `json:"held,omitempty"`
 }
 
 type RefResult struct {
@@ -71,9 +76,11 @@ type RefResult struct {
 	// Receiver は --receiver で絞った受け手の式
 	Receiver string `json:"receiver,omitempty"`
 	// Total は上限で切る前の件数（分かったときだけ。打ち切っていなければ len(Refs)）
-	Total     int    `json:"total,omitempty"`
-	Global    bool   `json:"global,omitempty"`
-	Read      bool   `json:"read,omitempty"` // --read で読んでいる行だけに絞った
+	Total  int  `json:"total,omitempty"`
+	Global bool `json:"global,omitempty"`
+	Read   bool `json:"read,omitempty"` // --read で読んでいる行だけに絞った
+	// Held は --held で行ごとに持っているロックを付けたこと
+	Held      bool   `json:"held,omitempty"`
 	Engine    string `json:"engine,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
 	Hint      string `json:"hint,omitempty"`
@@ -130,11 +137,10 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 		limit = 100
 	}
 	fetch := limit
-	owner := ""
+	owner, ownerLabel := "", ""
 	if o.Type != "" {
-		owner = o.Type
-		if ow, _, ok := search.StructMembers(e.Root, o.Type); ok {
-			owner = ow
+		if owner, ownerLabel, err = e.typeOwner(o.Type); err != nil {
+			return res, err
 		}
 	}
 	onlyBuilt := e.onlyBuilt(ctx)
@@ -163,11 +169,12 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 		res.MayWriteTotal = may.Total
 	}
 	var unsure []search.Reference
+	emptyNote := "" // 絞り込みで全部が外れたときに、何が見えていたかを言う
 	if owner != "" || o.Global || o.Receiver != "" || onlyBuilt {
 		// 書くかもしれない行も、書き込みの行と同じ絞り方をする（出現は書くかもしれない側で見る）
 		narrow := func(refs []search.Reference, mode useMode) []search.Reference {
 			if o.Receiver != "" {
-				refs = e.keepReceiver(refs, o.Word, newReceiverMatcher(o.Receiver))
+				refs = e.keepReceiver(refs, o.Word, newReceiverMatcher(o.Receiver), mode)
 			}
 			switch {
 			case owner != "":
@@ -190,7 +197,11 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 			}
 			return refs
 		}
+		pre := refs
 		refs = narrow(refs, mode)
+		if len(refs) == 0 && len(pre) > 0 && (owner != "" || o.Receiver != "") {
+			emptyNote = e.filteredOutNote(o, owner, mode, pre)
+		}
 		if may != nil {
 			mayRefs = narrow(mayRefs, useMayWrite)
 			if !may.Truncated() {
@@ -199,7 +210,7 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 		}
 		res.Receiver, res.Global = o.Receiver, o.Global
 		if owner != "" {
-			res.Struct, res.Unsure = owner, len(unsure)
+			res.Struct, res.Unsure = ownerLabel, len(unsure)
 		}
 		// 取ってきた分を全部見てから絞ったので、打ち切っていなければ件数は正確
 		total = -1
@@ -252,6 +263,10 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 		res.Maybe = toRefs(unsure, limit)
 		e.noteRefs(ctx, res.Maybe)
 	}
+	if o.Held {
+		res.Held = true
+		e.noteRefsHeld(ctx, res.Refs, res.MayWrite, res.Maybe)
+	}
 	res.Engine = engine
 	res.Truncated = truncated
 	if total > len(res.Refs) {
@@ -266,6 +281,16 @@ func (e *Engine) References(ctx context.Context, o RefOptions) (RefResult, error
 	}
 	if scopeNote != "" {
 		res.Hint = joinWhy(scopeNote, res.Hint)
+	}
+	if res.Held && len(res.Refs) > 0 {
+		note := "locks are read inside each function only (a heuristic, see `locks`); a row with none seen may run under a lock its callers hold: `callers FUNC --held`"
+		if res.Hint != "" {
+			note = res.Hint + "; " + note
+		}
+		res.Hint = note
+	}
+	if len(res.Refs) == 0 && emptyNote != "" {
+		res.Hint = joinWhy(emptyNote, res.Hint)
 	}
 	if len(res.Refs) == 0 && res.Hint == "" {
 		res.Hint = e.unknownSymbol(ctx, o.Word)
@@ -371,6 +396,9 @@ func (e *Engine) GroupReferences(ctx context.Context, o RefOptions) (RefGroupRes
 	if o.Assign && o.Read {
 		return res, errors.New("--assign keeps writes, --read keeps reads; pass one")
 	}
+	if o.Held {
+		return res, errors.New("--held marks each listed line; it does not apply to --group")
+	}
 	if o.Read && levels[0] == "value" {
 		return res, errors.New("group=value counts assigned values; with --read group by func or file")
 	}
@@ -385,11 +413,9 @@ func (e *Engine) GroupReferences(ctx context.Context, o RefOptions) (RefGroupRes
 	}
 	owner := ""
 	if o.Type != "" {
-		owner = o.Type
-		if ow, _, ok := search.StructMembers(e.Root, o.Type); ok {
-			owner = ow
+		if owner, res.Struct, err = e.typeOwner(o.Type); err != nil {
+			return res, err
 		}
-		res.Struct = owner
 	}
 	var uses *nameUses
 	if o.Global {
@@ -428,7 +454,7 @@ func (e *Engine) GroupReferences(ctx context.Context, o RefOptions) (RefGroupRes
 			if o.Receiver == "" {
 				return true
 			}
-			for _, r := range receiversOf(e.codeLine(s.File, s.CallLine, s.Text), o.Word) {
+			for _, r := range receiversFor(e.codeLine(s.File, s.CallLine, s.Text), o.Word, mode, search.WritersFor(e.Root)) {
 				if m.match(r) {
 					return true
 				}
@@ -621,4 +647,25 @@ func hasMember(ms []search.Member, name string) bool {
 		}
 	}
 	return false
+}
+
+// noteRefsHeld は参照の行ごとに、その行で持っているロックを付ける（refs --held）。
+// 関数の中の行だけ。関数ごとの読みは使い回す。
+func (e *Engine) noteRefsHeld(ctx context.Context, lists ...[]Ref) {
+	c := &lockScanCache{t: lockTableFor(e.Root)}
+	for _, refs := range lists {
+		for i := range refs {
+			if ctx.Err() != nil {
+				return
+			}
+			if refs[i].Func == "" {
+				continue
+			}
+			h := c.heldAt(ctx, e, e.Abs(refs[i].File), refs[i].Line)
+			if h == nil {
+				h = []string{}
+			}
+			refs[i].Held = h
+		}
+	}
 }

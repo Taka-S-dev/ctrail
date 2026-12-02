@@ -441,6 +441,9 @@ func References(r engine.RefResult) string {
 		if x.Via != "" {
 			as += "  [via " + x.Via + "]"
 		}
+		if r.Held && x.Held != nil {
+			as += held(x.Held)
+		}
 		b.line("  %s%s  %s%s%s%s", loc(x.File, x.Line), fn, clip(x.Text, 140), as, when(x.When), cond(x.Cond))
 	}
 	// tail は一覧の外に置いた行（書くかもしれない行、型が分からない行）と、その数

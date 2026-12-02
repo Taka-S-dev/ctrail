@@ -287,7 +287,8 @@ type refsIn struct {
 	Limit    int    `json:"limit,omitempty"`
 	Type     string `json:"type,omitempty" jsonschema:"only as a member of this struct or typedef"`
 	Global   bool   `json:"global,omitempty" jsonschema:"only as a variable, not as a member"`
-	Receiver string `json:"receiver,omitempty" jsonschema:"only member uses through this expression (MyProc, s->s3*)"`
+	Receiver string `json:"receiver,omitempty" jsonschema:"only member uses through this expression (MyProc also keeps MyProc->vxid.lxid; with assign/read the written or read use is checked)"`
+	Held     bool   `json:"held,omitempty" jsonschema:"mark each line with the locks held there (as locks reads them); not with group"`
 	ProfileOpt
 	JSONOpt
 }
@@ -646,7 +647,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			if err != nil {
 				return nil, nil, err
 			}
-			o := engine.RefOptions{Word: in.Word, Dir: in.Dir, Limit: in.Limit, Assign: in.Assign, Read: in.Read, Filter: in.Filter, Group: in.Group, Sample: 1, Type: in.Type, Global: in.Global, Receiver: in.Receiver}
+			o := engine.RefOptions{Word: in.Word, Dir: in.Dir, Limit: in.Limit, Assign: in.Assign, Read: in.Read, Filter: in.Filter, Group: in.Group, Sample: 1, Type: in.Type, Global: in.Global, Receiver: in.Receiver, Held: in.Held}
 			// 0 は「位置は要らない」。書かれていないときだけ既定の 1
 			if in.Sample != nil {
 				o.Sample = *in.Sample

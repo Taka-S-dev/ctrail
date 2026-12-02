@@ -398,6 +398,28 @@ var builtinTypes = map[string]bool{
 var reDeclStmt = regexp.MustCompile(`^\s*((?:(?:const|volatile|static|register|unsigned|signed|struct|union|enum|extern)\s+)*[A-Za-z_]\w*)\s*(\**\s*[A-Za-z_][^;{}]*?)\s*;`)
 var reDeclarator = regexp.MustCompile(`^\s*(\**)\s*([A-Za-z_]\w*)`)
 
+// reDeclInitOpen は、行の中で ; が来ずに初期化子が次の行へ続く宣言 `T *name = ...`。
+var reDeclInitOpen = regexp.MustCompile(`^\s*((?:(?:const|volatile|static|register|unsigned|signed|struct|union|enum)\s+)*[A-Za-z_]\w*)\s*(\**)\s*([A-Za-z_]\w*)\s*=[^=;][^;]*$`)
+
+// reDeclListOpen は、宣言子の並びが , で終わって次の行へ続く宣言 `T a, *b,`。
+var reDeclListOpen = regexp.MustCompile(`^\s*((?:(?:const|volatile|static|register|unsigned|signed|struct|union|enum)\s+)*[A-Za-z_]\w*)\s+(\**\s*[A-Za-z_]\w*(?:\s*,\s*\**\s*[A-Za-z_]\w*)*)\s*,\s*$`)
+
+// LocalNameAt は absFile の line 行を囲む関数で、name が引数かローカル変数として宣言されて
+// いるか（line 行まで）。メンバーと同じ名前のローカル（`lxid`）を、メンバーの名前を渡して
+// いる出現と取り違えないために使う。
+func LocalNameAt(root, absFile string, line int, name string) bool {
+	lines, err := CachedLines(absFile)
+	if err != nil {
+		return false
+	}
+	for _, d := range localDecls(typeSymbols(root), lines, line) {
+		if d.name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // localDecls は line を囲む関数の引数とローカル宣言を返す（line 行まで）。
 // 囲む関数が無ければ空。
 func localDecls(syms SymbolsByKind, lines []string, line int) []localDecl {
@@ -440,6 +462,20 @@ func localDecls(syms SymbolsByKind, lines []string, line int) []localDecl {
 	for i := span.Start; i < end && i < len(code); i++ { // span.Start 行自体はシグネチャ
 		m := reDeclStmt.FindStringSubmatch(code[i])
 		if m == nil {
+			// 初期化子が次の行へ続く宣言（`BufferDesc *buf = is_temp ?` の後ろに 2 行）は、
+			// 宣言子 1 つだけを読む
+			if d := reDeclInitOpen.FindStringSubmatch(code[i]); d != nil && isKnownType(syms, lastWord(strings.TrimSpace(d[1]))) {
+				decls = append(decls, localDecl{name: d[3], typ: strings.TrimSpace(d[1]), ptr: d[2] != "", line: i + 1})
+			}
+			// 宣言子の並びが次の行へ続く宣言（`TransactionId xmin,` の次の行に `catalog_xmin;`）は、
+			// この行の宣言子だけを読む
+			if d := reDeclListOpen.FindStringSubmatch(code[i]); d != nil && isKnownType(syms, lastWord(strings.TrimSpace(d[1]))) {
+				for _, piece := range splitTopLevelCommas(d[2]) {
+					if dm := reDeclarator.FindStringSubmatch(piece); dm != nil {
+						decls = append(decls, localDecl{name: dm[2], typ: strings.TrimSpace(d[1]), ptr: dm[1] != "", line: i + 1})
+					}
+				}
+			}
 			continue
 		}
 		typeWords := strings.TrimSpace(m[1])
@@ -529,4 +565,33 @@ func splitTopLevelCommas(s string) []string {
 		}
 	}
 	return append(parts, s[start:])
+}
+
+// AnonStructPath は名前の無い struct / union（ctags の __anon<16進>）を、それを持つ型と
+// メンバーの名前で言い直す（`PGPROC.vxid`）。入れ子なら外まで辿る。見つからなければ false。
+func AnonStructPath(root, anon string) (string, bool) {
+	syms := typeSymbols(root)
+	path := ""
+	for depth := 0; depth < 4 && strings.HasPrefix(anon, "__anon"); depth++ {
+		found := false
+		for owner, ms := range syms.Members {
+			for _, m := range ms {
+				if t, ok := resolveStruct(syms, m.Type); ok && t == anon {
+					path = "." + m.Name + path
+					anon, found = owner, true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return "", false
+		}
+	}
+	if strings.HasPrefix(anon, "__anon") {
+		return "", false
+	}
+	return anon + path, true
 }

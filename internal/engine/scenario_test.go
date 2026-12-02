@@ -45,6 +45,7 @@ import (
 //	// want refs-via NAME TYPE = f:WRITE_ONCE  --assign で呼び出しを通して書き込む関数と、呼んでいる名前
 //	// want refs-group-value NAME TYPE = v w  --assign --group value の見出し（値）の集合
 //	// want refs-maybe NAME TYPE = file:line  --type で型を辿れずに「たぶん」に出る行の集合
+//	// want refs-empty NAME TYPE|recv:EXPR = hint  --assign を --type か --receiver で絞って何も残らないときの hint
 //	// want impact-untyped NAME TYPE = file:line  impact --type で型を辿れずに辿らなかった行の集合
 //	// want unused DIR|FILE = f g      使われていない static 関数の集合
 //	// want unused-out DIR|FILE = f g  使われていない static 関数のうち、コンパイルされないと分かるもの
@@ -102,6 +103,7 @@ import (
 //	// want callers-held-outer NAME = f:l(spin)(byg)  --depth 2 で、上の段の呼び出し元から運んだロック
 //	//                                  （空白は落とす。無ければ f:-）
 //	// want locks-unheld NAME = 12      取っていないロックを放している行
+//	// want refs-held NAME = f:l(spin) g:-  --assign --held で、書き込みの行で持っているロック（空白は落とす）
 //	// want callers-value NAME N V = f:12  --arg N --value V で残る呼び出し（関数:行）
 //	// want expand EXPR = TEXT          マクロを展開した式（EXPR に " = " は書けない）
 //	// want expand-at FILE:LINE = TEXT  その行の文を展開したもの
@@ -116,7 +118,7 @@ import (
 //	// want sig-through F = f:l:n       F を入れた表のメンバーを通す呼び出しと、渡している引数の数
 //	// want targets-when NAME [TYPE] = f:if_x;else  行き先と、入れている行の実行の条件と #if
 //	//                                  （条件は ; でつなぎ、空白は _。#if は #X で足す）
-//	// want refs-recv NAME EXPR [read] = f g  受け手の式が EXPR に合う、メンバーの使用のある関数の集合
+//	// want refs-recv NAME EXPR [read|assign] = f g  受け手の式が EXPR に合う、メンバーの使用（読み出し・書き込み）のある関数の集合
 //	// want hooks SCOPE = v:c=1:s=1:v=0:u=1  関数ポインタの変数と、呼ぶ・入れる・前の値を取る・ほかの使用の数
 //	// want hooks-sets SCOPE = v=f:if_x v>prev  入れる値と条件、前の値を受け取る変数
 //	// want hooks-decls SCOPE = v:a.h:3  extern の宣言
@@ -257,7 +259,7 @@ func scenarioTree(t *testing.T, src string) (*Engine, []scenarioCase) {
 // normalizeExpect は集合の期待を並べ替えて比べられる形にする。
 func normalizeExpect(query, s string) string {
 	switch query {
-	case "path", "def", "path-conf", "def-at", "members", "layout", "expand", "expand-at", "path-built", "ifdef-profile", "expand-profile", "macro-profile", "expand-depth", "expand-keep":
+	case "path", "def", "path-conf", "def-at", "members", "layout", "expand", "expand-at", "path-built", "ifdef-profile", "expand-profile", "macro-profile", "expand-depth", "expand-keep", "refs-empty":
 		return strings.TrimSpace(s)
 	}
 	return setString(strings.Fields(s))
@@ -342,6 +344,18 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			}
 		}
 		return setString(rows), nil
+	case "refs-empty":
+		o := RefOptions{Word: arg(0), Assign: true}
+		if r, ok := strings.CutPrefix(arg(1), "recv:"); ok {
+			o.Receiver = r
+		} else {
+			o.Type = arg(1)
+		}
+		r, err := e.References(ctx, o)
+		if err != nil {
+			return "", err
+		}
+		return r.Hint, nil
 	case "refs-group-value":
 		r, err := e.GroupReferences(ctx, RefOptions{Word: arg(0), Type: arg(1), Assign: true, Group: "value"})
 		if err != nil {
@@ -831,7 +845,7 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 		}
 		return setString(names), nil
 	case "refs-recv":
-		r, err := e.References(ctx, RefOptions{Word: arg(0), Receiver: arg(1), Read: arg(2) == "read"})
+		r, err := e.References(ctx, RefOptions{Word: arg(0), Receiver: arg(1), Read: arg(2) == "read", Assign: arg(2) == "assign"})
 		if err != nil {
 			return "", err
 		}
@@ -1029,6 +1043,20 @@ func runScenarioCase(e *Engine, c scenarioCase) (string, error) {
 			for _, m := range x.MoreCalls {
 				rows = append(rows, x.Func+":"+strconv.Itoa(m.CallLine))
 			}
+		}
+		return setString(rows), nil
+	case "refs-held":
+		r, err := e.References(ctx, RefOptions{Word: arg(0), Assign: true, Held: true})
+		if err != nil {
+			return "", err
+		}
+		var rows []string
+		for _, x := range r.Refs {
+			h := strings.ReplaceAll(strings.Join(x.Held, ","), " ", "")
+			if h == "" {
+				h = "-"
+			}
+			rows = append(rows, x.Func+":"+h)
 		}
 		return setString(rows), nil
 	case "locks-unheld":
