@@ -167,7 +167,7 @@ func LoadExcludesFromRoot(root string) (*ExcludeSet, error) {
 	switch {
 	case err == nil:
 		if jerr := json.Unmarshal(data, &cfg); jerr != nil {
-			return SetExcludes(root, nil), fmt.Errorf("%s: %v", path, jerr)
+			return SetExcludes(root, nil), fmt.Errorf("%s: %s", filepath.ToSlash(path), JSONError(data, jerr))
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return SetExcludes(root, nil), err

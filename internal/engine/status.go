@@ -22,6 +22,8 @@ type Status struct {
 	// Include は #include <...> の探し方（-I の順）と、その出どころ
 	Include search.IncludeOrder `json:"include"`
 	Exclude []string            `json:"exclude,omitempty"`
+	// Config は .ctrail/config.json の問題（知らない鍵、型の違う値）。その設定は効いていない
+	Config []string `json:"config_problems,omitempty"`
 	// Changed は索引の後に変わったソース（どちらかの索引が古いときだけ数える）
 	Changed *ChangedSources `json:"changed,omitempty"`
 	// Coverage は status --coverage のときの、索引に入らないファイルの数え上げ
@@ -86,6 +88,7 @@ func (e *Engine) Status() Status {
 	s.RefMap = RefMapState{Built: rm.Built, Stale: rm.Stale, IndexMB: rm.IndexMB}
 	s.Include = search.IncludeOrderFor(e.Root)
 	s.Exclude = e.excl.Patterns()
+	s.Config = search.CheckConfig(e.Root)
 	if s.Gtags.Stale || s.Ctags.Stale {
 		s.Changed = e.changedSources()
 	}

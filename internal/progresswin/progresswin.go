@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Taka-S-dev/ctrail/internal/search"
 )
 
 // Disabled は窓を開かない理由を返す（開いてよければ ""）。
@@ -37,15 +39,28 @@ func Disabled(root string) string {
 	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 		return "no display"
 	}
-	var cfg struct {
-		ProgressWindow *bool `json:"progress_window"`
-	}
-	if data, err := os.ReadFile(filepath.Join(root, ".ctrail", "config.json")); err == nil {
-		if json.Unmarshal(data, &cfg) == nil && cfg.ProgressWindow != nil && !*cfg.ProgressWindow {
-			return `"progress_window": false in .ctrail/config.json`
-		}
+	if configOff(root) {
+		return `"progress_window": false in .ctrail/config.json`
 	}
 	return ""
+}
+
+// configOff は .ctrail/config.json が窓を止めているか。"progress_window" は JSON の false の
+// ほか、引用符の付いた "false"、"off"、"no"、"0" も止める（書き方の違いで窓が開かないように）。
+// 設定の残りが壊れていても、この鍵だけは読む。
+func configOff(root string) bool {
+	data, err := os.ReadFile(filepath.Join(root, ".ctrail", "config.json"))
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		ProgressWindow json.RawMessage `json:"progress_window"`
+	}
+	if json.Unmarshal(data, &cfg) != nil || cfg.ProgressWindow == nil {
+		return false
+	}
+	on, ok := search.ConfigBool(cfg.ProgressWindow)
+	return ok && !on
 }
 
 // Open は root の索引づくりの進み具合を出す窓を開く。since より前に始まった索引づくりは

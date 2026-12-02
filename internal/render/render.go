@@ -198,6 +198,9 @@ func Status(s engine.Status) string {
 	if n := len(s.Include.Defines) + len(s.Include.Undefs); n > 0 {
 		b.line("profile %d -D/-U from %s are the default build profile", n, s.Include.File)
 	}
+	for _, p := range s.Config {
+		b.line("config  %s", p)
+	}
 	if len(s.Exclude) > 0 {
 		b.line("exclude %s", strings.Join(s.Exclude, ", "))
 	}

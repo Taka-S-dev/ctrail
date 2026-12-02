@@ -106,7 +106,7 @@ func New(root string) (*Engine, error) {
 	}
 	excl, err := search.LoadExcludesFromRoot(abs)
 	if err != nil {
-		return nil, errors.New("invalid exclude settings in " + err.Error())
+		return nil, errors.New("cannot read the settings in " + err.Error())
 	}
 	return &Engine{Root: abs, excl: excl}, nil
 }
