@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,6 +259,11 @@ func TestJSONAndBudget(t *testing.T) {
 	if len(out) > 300 || !strings.Contains(out, "output cut") {
 		t.Errorf("max_chars=300 gave %d chars:\n%s", len(out), out)
 	}
+	// JSON も max_chars に収め（詰めて書く）、読める JSON のまま、落とした数を output_cut で言う
+	out = call(t, cs, "read", map[string]any{"file": "a.c", "json": true, "max_chars": 300})
+	if len(out) > 300 || !json.Valid([]byte(out)) || !strings.Contains(out, `"output_cut"`) {
+		t.Errorf("json with max_chars=300 gave %d chars:\n%s", len(out), out)
+	}
 }
 
 // refs の group で sample: 0 を明示すると、位置を付けない（書かなければ 1 つ付ける）
@@ -294,7 +300,8 @@ func TestReserveForWarning(t *testing.T) {
 	if got := reserveFor(JSONOpt{MaxChars: 300}, ""); got.MaxChars != 300 {
 		t.Errorf("no warning: got %d", got.MaxChars)
 	}
-	if got := reserveFor(JSONOpt{JSON: true, MaxChars: 300}, w); got.MaxChars != 300 {
+	// JSON も上限で切るので、注意の分を先に引く
+	if got := reserveFor(JSONOpt{JSON: true, MaxChars: 300}, w); got.MaxChars != 300-len(w) {
 		t.Errorf("json: got %d", got.MaxChars)
 	}
 }
@@ -342,7 +349,7 @@ func TestStructureOptions(t *testing.T) {
 		{map[string]any{"focus": "net", "files": true}, []string{"file by file", "net/tcp/send.c>core:2"}},
 		{map[string]any{"from": "net", "to": "core", "depth": 1}, []string{"edge net>core (depth 1): 2 symbol(s)", "core_init  core/init.c  used by net/tcp/send.c", "def"}},
 		{map[string]any{"from": "net", "to": "core", "depth": 1, "top": 1}, []string{"1 more symbol(s) not shown"}},
-		{map[string]any{"from": "net", "to": "core", "depth": 1, "top": 1, "json": true}, []string{`"truncated": 1`, `"total": 2`, `"users": [`}},
+		{map[string]any{"from": "net", "to": "core", "depth": 1, "top": 1, "json": true}, []string{`"truncated":1`, `"total":2`, `"users":[`}},
 	}
 	for _, c := range cases {
 		out := call(t, cs, "structure", c.args)

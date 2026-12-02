@@ -4,7 +4,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -69,16 +68,22 @@ func out(o JSONOpt, v any, draw func() string) (*mcp.CallToolResult, any, error)
 
 // fitOut は out の本体。max_chars はもう確かめてある（注意の分を引いた残りを渡せる）
 func fitOut(o JSONOpt, v any, draw func() string) (*mcp.CallToolResult, any, error) {
-	if o.JSON {
-		b, err := json.MarshalIndent(v, "", "  ")
-		if err != nil {
-			return nil, nil, err
-		}
-		return text(string(b)), nil, nil
-	}
 	max := o.MaxChars
 	if max <= 0 {
 		max = mcpMaxChars
+	}
+	if o.JSON {
+		// JSON も同じ上限に収める（詰めて書き、一覧の後ろを落として "output_cut" で言う）。
+		// 答えが配列で欄を足せなければ、切ったことを別の段落で言う
+		b, note, err := render.FitJSON(v, max, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		r := text(string(b))
+		if note != "" && !strings.Contains(string(b), `"`+render.JSONCutKey+`"`) {
+			r.Content = append(r.Content, &mcp.TextContent{Text: note})
+		}
+		return r, nil, nil
 	}
 	return text(render.Fit(draw(), max)), nil, nil
 }
@@ -130,10 +135,10 @@ func fitWarning(r *mcp.CallToolResult, w string, max int) string {
 	return w
 }
 
-// reserveFor は、文章の答えに注意の段落 w を添えるとき、その長さを max_chars から先に引く
+// reserveFor は、答え（文章、JSON）に注意 w を添えるとき、その長さを max_chars から先に引く
 // （後から足すと上限を超える）。
 func reserveFor(o JSONOpt, w string) JSONOpt {
-	if w == "" || o.JSON {
+	if w == "" {
 		return o
 	}
 	max := o.MaxChars
@@ -153,8 +158,8 @@ type GraphOpt struct {
 }
 
 // outGraph は format が空なら outIndexed と同じ。グラフの形式なら graph の記述を返す
-// （max_chars では切らない。途中で切ると描けない）。索引の注意は、描けるままにするため
-// グラフとは別の段落で添える。
+// （max_chars を超えれば、根に近い辺と節点から残して収める。途中の文字で切ると描けない）。
+// 索引の注意は、描けるままにするためグラフとは別の段落で添える。
 func outGraph(e *engine.Engine, o JSONOpt, g GraphOpt, v any, draw func() string, graph func(string) string) (*mcp.CallToolResult, any, error) {
 	switch {
 	case g.Format == "" || g.Format == "text":
@@ -165,7 +170,11 @@ func outGraph(e *engine.Engine, o JSONOpt, g GraphOpt, v any, draw func() string
 	case !render.IsGraphFormat(g.Format):
 		return nil, nil, errors.New("format must be " + strings.Join(render.GraphFormats, " or ") + " (or omitted for text)")
 	}
-	r := text(graph(g.Format))
+	max := o.MaxChars
+	if max <= 0 {
+		max = mcpMaxChars
+	}
+	r := text(render.FitGraph(graph(g.Format), g.Format, max))
 	if e != nil {
 		if w := e.AnswerWarning(v); w != "" {
 			r.Content = append(r.Content, &mcp.TextContent{Text: w})
@@ -205,7 +214,7 @@ func (p ProfileOpt) spec() engine.ProfileSpec {
 
 type JSONOpt struct {
 	JSON     bool `json:"json,omitempty" jsonschema:"return JSON instead of the short text form"`
-	MaxChars int  `json:"max_chars,omitempty" jsonschema:"cut the text answer to this many characters, keeping the hint lines (default 24000; 0 or at least 300, smaller values are rejected)"`
+	MaxChars int  `json:"max_chars,omitempty" jsonschema:"cut the answer (text, JSON or graph) to this many characters, keeping the hint lines (default 24000; 0 or at least 300, smaller values are rejected)"`
 }
 
 type statusIn struct {

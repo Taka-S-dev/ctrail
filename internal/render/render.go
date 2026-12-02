@@ -14,7 +14,7 @@ import (
 	"github.com/Taka-S-dev/ctrail/internal/engine"
 )
 
-// maxRows は1つの一覧に並べる行数の上限。超えた分は件数だけ言い、--json で全部取れる。
+// maxRows は1つの一覧に並べる行数の上限。超えた分は件数（と、できればどこにあるか）を言う。
 const maxRows = 80
 
 type buf struct{ strings.Builder }
@@ -94,7 +94,7 @@ func (b *buf) hint(h string) {
 
 func (b *buf) more(shown, total int) {
 	if total > shown {
-		b.line("  ... %d more (narrow the question, or use --json for all)", total-shown)
+		b.line("  ... %d more not shown (narrow the question)", total-shown)
 	}
 }
 
@@ -1851,7 +1851,7 @@ func DiffImpact(r engine.DiffImpactResult) string {
 			shown = 0
 		}
 		if shown == maxRows {
-			b.line("  ... (use --json for all)")
+			b.line("  ... (more not shown; narrow with --dir or a lower --depth)")
 			shown++
 			continue
 		}
@@ -1910,50 +1910,6 @@ func CheckMaxChars(n int) error {
 		return nil
 	}
 	return fmt.Errorf("max-chars must be 0 or at least %d, room for the cut notice and the index warning (got %d)", MinMaxChars, n)
-}
-
-// Fit は文章を max 文字までに収める。頭から収まる行を残し、末尾の hint と warning の行は
-// 必ず残す（何が足りないかを言う行のため）。切ったら、切った行の数と絞り方を1行足す。
-// max が 0 以下なら切らない。
-func Fit(text string, max int) string {
-	// 数えるのは文字（日本語のコメントを含む答えで、バイトで数えると予算の 3 分の 1 で切れる）
-	n := utf8.RuneCountInString
-	if max <= 0 || n(text) <= max {
-		return text
-	}
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	var tail []string
-	body := lines
-	for len(body) > 0 {
-		l := body[len(body)-1]
-		if strings.HasPrefix(l, "hint:") || strings.HasPrefix(l, "warning:") {
-			tail = append([]string{l}, tail...)
-			body = body[:len(body)-1]
-			continue
-		}
-		break
-	}
-	budget := max - 200
-	for _, t := range tail {
-		budget -= n(t) + 1
-	}
-	var kept []string
-	used := 0
-	for _, l := range body {
-		if used+n(l)+1 > budget {
-			break
-		}
-		kept = append(kept, l)
-		used += n(l) + 1
-	}
-	cut := len(body) - len(kept)
-	kept = append(kept, fmt.Sprintf("... output cut at %d characters: %d more line(s); narrow the question (--dir, --depth, --limit, a FILE:LINE) or use --json", max, cut))
-	out := strings.Join(append(kept, tail...), "\n") + "\n"
-	if n(out) > max {
-		// 予算が知らせの行より小さい。予算を超えないことを先にする
-		out = string([]rune(out)[:max])
-	}
-	return out
 }
 
 func Context(r engine.ContextResult) string { return ContextFit(r, 0) }
@@ -2546,7 +2502,7 @@ func Raises(r engine.RaisesResult) string {
 		for i, s := range g.Sites {
 			// 1 つの重さ（数十の Assert）で、ほかの重さが隠れないように
 			if i == raisesPerLevel {
-				b.line("  ... %d more %s site(s) (--level %q, or --json for all)", len(g.Sites)-i, g.Level, g.Level)
+				b.line("  ... %d more %s site(s) (--level %q lists them all)", len(g.Sites)-i, g.Level, g.Level)
 				break
 			}
 			lv := ""
