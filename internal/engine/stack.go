@@ -637,6 +637,11 @@ func (s *stackCtx) checkFrom(ctx context.Context, at Loc, caller, callee *StackF
 	if b, ok := s.bridge(ctx, at, cr, name, frameLine); ok {
 		return b
 	}
+	// 実行時の登録（INIT_WORK(&w, fn)、kthread_run(fn, ...)）で関数ポインタに入り、
+	// 呼び出し元がポインタを通して呼ぶ。入れたメンバーと呼ぶポインタは突き合わせられない
+	if r, ok := s.runtimeRegisteredLink(ctx, at, cr, name, frameLine); ok {
+		return r
+	}
 	switch {
 	case onLine != nil:
 		l.Line, l.Text, l.Via = onLine.CallLine, onLine.Text, ptrLabel(*onLine)

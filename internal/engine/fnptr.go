@@ -126,11 +126,24 @@ var reSigName = regexp.MustCompile(`([A-Za-z_]\w*)\s*\(`)
 
 // sigParen は関数のシグネチャ s の、関数の名前の直後の ( の位置を返す（無ければ -1）。
 // 前にある属性（`__printf(1, 2)`、`__attribute__((x))`）と、戻り値の型を作るマクロ
-// （`STACK_OF(X509) *f(`）の括弧は飛ばす。
+// （`STACK_OF(X509) *f(`）の括弧は飛ばす。__ で始まる名前は属性とみなして飛ばすが、
+// ほかに名前が無ければ、型の後ろ（`*__kthread_create_on_node(`）にある最後の __ の名前を使う
+// （`static __printf(4, 0)` の __printf も型の後ろに見えるので、最後のもの）。
 func sigParen(s string) int {
+	under := -1
 	for _, loc := range reSigName.FindAllStringSubmatchIndex(s, -1) {
 		name := s[loc[2]:loc[3]]
-		if strings.HasPrefix(name, "__") || cKeyword[name] {
+		if strings.HasPrefix(name, "__") {
+			if name != "__attribute__" {
+				if before := strings.TrimRight(s[:loc[2]], " 	"); before != "" {
+					if c := before[len(before)-1]; c == '*' || c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+						under = loc[1] - 1
+					}
+				}
+			}
+			continue
+		}
+		if cKeyword[name] {
 			continue
 		}
 		if _, ok := search.MacroMisread(name, s[loc[2]:], nil); ok {
@@ -138,7 +151,7 @@ func sigParen(s string) int {
 		}
 		return loc[1] - 1
 	}
-	return -1
+	return under
 }
 
 // paramIndex は start 行から始まる関数の引数のうち、name が何番目か（1 始まり、無ければ 0）。

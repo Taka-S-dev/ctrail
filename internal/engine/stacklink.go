@@ -445,3 +445,123 @@ func argNames(line string) []string {
 	}
 	return out
 }
+
+// runtimeRegisteredLink は、呼び出し元がポインタを通して呼んでいて（->m(...)、関数の中の
+// 関数ポインタの変数）、name が実行時の登録で関数ポインタに入れられているとき、その
+// つながりを返す。登録は、name を引数に受け取ってメンバーへ入れる関数かマクロ
+// （INIT_WORK の (_work)->func = (_func)）に渡すこと。別の関数へそのまま渡すもの
+// （kthread_run → kthread_create_on_node → ... create->threadfn = threadfn）も数段辿る。
+// 入れたメンバーと呼び出し元のポインタは突き合わせていないので Untyped にする。
+func (s *stackCtx) runtimeRegisteredLink(ctx context.Context, at Loc, cr *CalleesResult, name string, frameLine int) (StackLink, bool) {
+	type ptrCall struct {
+		label, text string
+		line        int
+	}
+	var calls []ptrCall
+	for _, ic := range cr.Indirect {
+		calls = append(calls, ptrCall{ptrLabel(ic), ic.Text, ic.CallLine})
+	}
+	for _, c := range cr.Callees {
+		if c.Kind == "local" && c.Defs == 0 {
+			calls = append(calls, ptrCall{c.Name, c.Text, c.CallLine})
+		}
+	}
+	if len(calls) == 0 {
+		return StackLink{}, false
+	}
+	pick := calls[0]
+	for _, c := range calls[1:] {
+		if frameLine > 0 && closer(c.line, pick.line, frameLine) {
+			pick = c
+		}
+	}
+	var sites []Loc
+	var texts []string
+	if refs, ok := search.GtagsRawRefLines(ctx, name, s.e.Root); ok {
+		for _, h := range refs {
+			sites, texts = append(sites, Loc{File: h.File, Line: h.Line}), append(texts, h.Text)
+		}
+	} else if cs, _, err := search.FindCallers(ctx, name, s.e.Root, ""); err == nil {
+		for _, c := range cs {
+			sites, texts = append(sites, Loc{File: c.File, Line: c.CallLine}), append(texts, c.Text)
+		}
+	}
+	tried := map[string]bool{}
+	for i, st := range sites {
+		if i == 200 || len(tried) > 8 || ctx.Err() != nil {
+			break
+		}
+		g, k, ok := passedAt(texts[i], name)
+		if !ok {
+			g, k, ok = passedAt(callTextAround(st.File, st.Line), name)
+		}
+		key := g + "#" + strconv.Itoa(k)
+		if !ok || tried[key] {
+			continue
+		}
+		tried[key] = true
+		if !s.e.registersParam(ctx, g, k, 0) {
+			continue
+		}
+		return StackLink{How: "pointer", File: at.File, Line: pick.line, Text: strings.TrimSpace(pick.text), Via: pick.label, Untyped: true,
+			Note: name + " is registered at run time by " + g + "(...) at " + s.e.Rel(st.File) + ":" + strconv.Itoa(st.Line) + "; that it lands in " + pick.label + " is assumed, not matched"}, true
+	}
+	return StackLink{}, false
+}
+
+// reMemberStoreOf は、名前 p をメンバーへ入れる所（`->func = (p)`、`.fn = p`）を作る。
+func reMemberStoreOf(p string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:->|\.)\s*[A-Za-z_]\w*\s*=\s*(?:\([^()]*\)\s*)?\(?\s*` + regexp.QuoteMeta(p) + `\s*\)?\s*[;,)]?`)
+}
+
+// registersParam は、関数かマクロ fn が引数 #n（1 始まり）をメンバーへ入れるか。そのまま
+// 別の関数かマクロへ渡すなら、6 段まで辿る（INIT_DELAYED_WORK は 4 段のマクロ）。
+func (e *Engine) registersParam(ctx context.Context, fn string, n, depth int) bool {
+	if depth > 6 || ctx.Err() != nil || fn == "" {
+		return false
+	}
+	if _, _, ok := e.paramStoredMember(ctx, fn, n); ok {
+		return true
+	}
+	d, err := e.Definition(ctx, fn, "", "")
+	if err != nil {
+		return false
+	}
+	for i, h := range d.Hits {
+		if i == 3 {
+			break
+		}
+		abs := e.Abs(h.File)
+		if m, ok := macroAt(abs, h.Line); ok && m.Func {
+			if n < 1 || n > len(m.Params) {
+				continue
+			}
+			p := m.Params[n-1]
+			if reMemberStoreOf(p).MatchString(m.Body) {
+				return true
+			}
+			if g, k, ok := passedAt(m.Body, p); ok && e.registersParam(ctx, g, k, depth+1) {
+				return true
+			}
+			continue
+		}
+		sc := scopeAt(abs, h.Line)
+		if sc.start == 0 {
+			continue
+		}
+		p := paramName(sc.lines, sc.start, n)
+		if p == "" {
+			continue
+		}
+		code := search.CodeLines(sc.lines)
+		for ln := sc.start; ln <= sc.end && ln <= len(code); ln++ {
+			if !strings.Contains(code[ln-1], p) {
+				continue
+			}
+			if g, k, ok := passedAt(code[ln-1], p); ok && g != fn && e.registersParam(ctx, g, k, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
