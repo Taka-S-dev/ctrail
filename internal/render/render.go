@@ -1059,7 +1059,10 @@ func Path(r engine.PathResult) string {
 		b.line("  %-*s  %s  %s%s%s", width, s.Func, loc(s.File, s.CallLine), clip(s.Text, 100), cond(s.Cond), weak)
 	}
 	if r.ViaPointers {
-		pathStops(&b, r)
+		// 経路は見つかった。直接の経路が途切れた所の一覧は長く、失敗のように読めるので数だけ
+		if n := len(r.Boundaries) + len(r.Stops); n > 0 {
+			b.line("(the direct search stopped at %d call(s) through pointers or outside the tree; --json lists them)", n)
+		}
 	}
 	pathSearched(&b, r)
 	if r.Truncated {

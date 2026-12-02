@@ -59,7 +59,7 @@ func TestPathSaysWhatItSearched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Found || r.Visited != 0 || !strings.Contains(r.Hint, "no_such_fn has no definition") || strings.Contains(r.Hint, "every function") {
+	if r.Found || r.Visited != 0 || !strings.Contains(r.Hint, "no symbol named 'no_such_fn'") || !strings.Contains(r.Hint, "nothing was searched") || strings.Contains(r.Hint, "every function") {
 		t.Errorf("undefined start: found=%v visited=%d hint=%q", r.Found, r.Visited, r.Hint)
 	}
 	r, err = e.Path(ctx, "start", "target", 0, "")

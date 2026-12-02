@@ -239,18 +239,36 @@ func (e *Engine) Callers(ctx context.Context, word, dir, glob string, depth int)
 	return e.CallersWith(ctx, CallersOptions{Word: word, Dir: dir, Glob: glob, Depth: depth})
 }
 
+// callersMaxDepth は callers --depth の上限。
+const callersMaxDepth = 5
+
 // CallersWith は Callers に引数の読み取りなどの指定を足したもの。
 func (e *Engine) CallersWith(ctx context.Context, o CallersOptions) (CallersResult, error) {
+	res, err := e.callersWith(ctx, o)
+	if err == nil && o.Depth > callersMaxDepth {
+		// 黙って浅くしない
+		res.Hint = joinNote(res.Hint, "--depth "+strconv.Itoa(o.Depth)+" is above the limit; callers were followed "+strconv.Itoa(callersMaxDepth)+" levels up at most")
+	}
+	return res, err
+}
+
+func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResult, error) {
 	word, dir, glob, depth := o.Word, o.Dir, o.Glob, o.Depth
 	if word == "" {
 		return CallersResult{}, errors.New("word is required")
 	}
-	depth = clamp(depth, 1, 5)
+	depth = clamp(depth, 1, callersMaxDepth)
 	res := CallersResult{Word: word, Depth: depth, Callers: []CallerNode{}}
 	// C++ の修飾名は、囲みに合う定義のファイルを選んで NAME@FILE として引く
 	word, scopeNote, scoped, err := e.resolveScoped(ctx, word)
 	if err != nil {
 		return res, err
+	}
+	// 索引のどこにも出てこない名前（綴りの誤り）は、木を探さずに答える
+	if bare, _ := splitQualified(word); scoped == nil && e.absentName(ctx, bare) {
+		res.Hint = e.unknownNameHint(bare, "symbol", nil)
+		res.Unknown = true
+		return res, nil
 	}
 	scopeCut := 0 // 修飾名で聞かれて、別の囲みを書いた呼び出しとして外した数
 	name, defFile := splitQualified(word)
@@ -1279,6 +1297,8 @@ type PathResult struct {
 	DirectDepth     int    `json:"direct_depth,omitempty"`
 	DirectTruncated bool   `json:"direct_truncated,omitempty"`
 	Hint            string `json:"hint,omitempty"`
+	// exhausted は探索が片側を辿り尽くして止めたこと（深さを上げても見つからない）
+	exhausted bool
 }
 
 // Boundary は関数ポインタを通す呼び出し1つ（静的な経路が途切れる所）。
@@ -1346,13 +1366,61 @@ const (
 func (e *Engine) Path(ctx context.Context, from, to string, maxDepth int, dir string) (PathResult, error) {
 	// 取り込みの閉包の印は、この問い合わせの中では 1 回だけ確かめる（visibility.go）
 	ctx = withVisScope(ctx)
+	// 索引のどこにも出てこない端（綴りの誤り）は、探す前に答える。探してから言うと、
+	// 届かなかった呼び出しの一覧の後ろに埋もれる
+	if r, ok := e.pathAbsentEnds(ctx, from, to); ok {
+		return r, nil
+	}
 	res, err := e.pathAvoiding(ctx, from, to, maxDepth, dir, nil)
 	if err == nil && !res.Found {
 		if u := e.unknownEnds(ctx, from, to); u != "" {
 			res.Hint = joinWhy(u, res.Hint)
 		}
 	}
+	if maxDepth > pathMaxDepth {
+		res.Hint = joinNote(res.Hint, pathDepthCapped(maxDepth))
+	}
+	// 直接の呼び出しだけで見つけた長い経路は、関数ポインタを通るもっと普通の経路（引数で
+	// 受けた関数、表のメンバー）を探していない。1 本だけを「その仕組み」と読ませない
+	switch {
+	case err != nil || !res.Found || res.Hops < pathLongHops:
+	case !res.PointerSearch:
+		res.Hint = joinNote(res.Hint, "this is the shortest chain of direct calls; routes through function pointers were not tried because a direct one was found, and the usual route may be one of those: `--all` lists other routes, and `path` on a middle function narrows it")
+	default:
+		res.Hint = joinNote(res.Hint, "this is one of the shortest chains (the one with the fewest pointer hops); a rarer branch (a recheck or error path) can win a tie, so read its call lines: `--all` lists other routes, and `path` on a middle function narrows it")
+	}
 	return res, err
+}
+
+// pathAbsentEnds は、経路の端のどちらかが索引のどこにも出てこないとき、探さずに返す答え。
+func (e *Engine) pathAbsentEnds(ctx context.Context, from, to string) (PathResult, bool) {
+	fromName, _ := splitQualified(from)
+	toName, _ := splitQualified(to)
+	res := PathResult{From: fromName, To: toName, Path: []Step{}}
+	var hs []string
+	seen := map[string]bool{}
+	for _, n := range []string{fromName, toName} {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		if e.absentName(ctx, n) {
+			hs = append(hs, e.unknownNameHint(n, "symbol", nil))
+		}
+	}
+	if len(hs) == 0 {
+		return res, false
+	}
+	res.Hint = strings.Join(hs, "; ") + "; nothing was searched"
+	return res, true
+}
+
+// pathLongHops は、直接の呼び出しだけの経路を「長い」とみて、ほかの経路もあり得ると言い添える段の数。
+const pathLongHops = 6
+
+// pathDepthCapped は --depth が上限を超えたときの言い添え（黙って浅くしない）。
+func pathDepthCapped(asked int) string {
+	return "--depth " + strconv.Itoa(asked) + " is above the limit; direct calls were searched to " + strconv.Itoa(pathMaxDepth) + " hops at most"
 }
 
 // unknownEnds は経路の両端のうち、索引に定義の無い名前を述べる（無ければ ""）。
@@ -1448,6 +1516,8 @@ func (e *Engine) path(ctx context.Context, from, to string, maxDepth int, dir st
 	}
 	merge(&res)
 	res.Truncated = res.Truncated || again.Truncated
+	// 深さを上げて変わるのは、どちらかの探索が辿り尽くさずに深さで止まったとき
+	res.exhausted = res.exhausted && again.exhausted
 	// 途切れた所は、2 回目に行き先を引けなかった呼び出し。1 回目に途切れた所でも、2 回目に
 	// 越えたもの（行き先を引けたもの）は言わない
 	res.Boundaries = ps.bounds
@@ -1483,13 +1553,22 @@ func (e *Engine) pathNoStart(ctx context.Context, from, to, dir string) (PathRes
 // 先へ進めなかった所があれば「全部探した」とは言わず、次に打つ問いを付ける。
 func pathMissHint(res PathResult, deep string) string {
 	to := res.To
+	// 探索が辿り尽くさずに深さで止まったなら、深さを上げるのが最初の手（SQL の入口から
+	// 記憶域までは 8 段以上ある）
+	raise := ""
+	if !res.exhausted && res.DirectDepth > 0 && res.DirectDepth < pathMaxDepth {
+		raise = "the search stopped at the depth (--depth " + strconv.Itoa(res.DirectDepth) + "): raise --depth (up to " + strconv.Itoa(pathMaxDepth) + ") if the two are far apart; "
+	}
 	switch {
 	case res.StoppedBy != "":
 		return "the search stopped at its " + res.StoppedBy + " budget before exhausting the graph, so a path may still exist; scope it with --dir, or raise --depth if the two are far apart"
 	case len(res.Boundaries) > 0:
-		return "no call chain within the depth through the calls it could follow, even through the function pointers it could resolve; it could not see past the function-pointer calls listed above; next: run `targets FILE:LINE` on one of them, or `callers " + to + " --depth 3` to search from the other end"
+		return raise + "no call chain within the depth through the calls it could follow, even through the function pointers it could resolve; it could not see past the function-pointer calls listed above; next: run `targets FILE:LINE` on one of them, or `callers " + to + " --depth 3` to search from the other end"
 	}
 	h := deep
+	if raise != "" {
+		h = raise + h
+	}
 	if n := res.StopTotals[StopCallback]; n > 0 {
 		h += "; " + strconv.Itoa(n) + " function(s) passed to functions outside the tree were followed as low-certainty hops (the outside function may never call them)"
 	}
@@ -1858,6 +1937,7 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 	}
 	res.Hops = maxDepth
 	res.DepthDown, res.DepthUp = levelDown, levelUp
+	res.exhausted = exhausted
 	switch {
 	case selfLoop && budgetLeft() && !res.Truncated:
 		res.Hint = fromName + " does not reach itself through the calls it can read within the depth (no recursion seen); calls made by macros it cannot expand are not seen"
@@ -1875,7 +1955,8 @@ func (e *Engine) pathSearch(ctx context.Context, ps *pathState, from, to string,
 			res.Hint += " (functions with many callers were followed only through their first " + strconv.Itoa(pathCallerFanout) + ")"
 		}
 	case res.Truncated:
-		res.Hint = "the search hit its budget before exhausting the graph, so a path may still exist; scope it with --dir, or raise --depth if the two are far apart"
+		// 時間と数の上限には達していない。枠で一部だけ辿った関数があった
+		res.Hint = "functions with many calls or callers were followed only through their first " + strconv.Itoa(pathCalleeFanout) + " calls and " + strconv.Itoa(pathCallerFanout) + " callers, so a path may still exist through the rest; scope it with --dir"
 	default:
 		res.Hint = "no direct call chain within the depth; calls through function pointers or macros are invisible to a text-based engine"
 	}

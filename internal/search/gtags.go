@@ -232,6 +232,9 @@ var (
 	// 空出力を「ヒットなし」と断定しない（環境が変わっている可能性があるため）。
 	_transportVerified atomic.Bool
 	_transportLoadOnce sync.Once
+	// _directVerified は直接起動がこのプロセスで非空出力を返した実績。パイプは書けている
+	// ので、その後の空の出力は本当に無い（経路を試し直すと 1 回ごとにプロセスを 2 つ起こす）
+	_directVerified atomic.Bool
 )
 
 // _gtagsTransportStateFile は検出済み経路の永続化ファイル名（ユーザーのキャッシュフォルダの中）。
@@ -439,6 +442,7 @@ func GtagsWarmupAsync(dir string) {
 				continue // exit=1 (シンボルなし) 等 → 次の語で判定
 			}
 			if len(bytes.TrimSpace(out)) > 0 {
+				_directVerified.Store(true)
 				slog.Debug("gtags-warmup", "msg", "direct output healthy", "word", w)
 				return
 			}
@@ -883,7 +887,10 @@ func gtagsFindDefinitionsRaw(ctx context.Context, word, dir string) ([]DefHit, e
 
 	// Cygwin global.exe が native Windows pipe に書けず stdout が空のことがある。
 	// exit=0 かつ stdout が空 = この症状の可能性 → bash 経由で再実行を試みる。
-	if err == nil && len(bytes.TrimSpace(out)) == 0 {
+	if err == nil && len(bytes.TrimSpace(out)) > 0 {
+		_directVerified.Store(true)
+	}
+	if err == nil && len(bytes.TrimSpace(out)) == 0 && !_directVerified.Load() {
 		if recovered := recoverEmptyGlobalOutput(ctx, globalBin, dir, word, "-xd", "gtags-find"); recovered != nil {
 			out = recovered
 		}
@@ -1043,6 +1050,19 @@ func GtagsRawRefLines(ctx context.Context, word, dir string) (hits []DefHit, ok 
 	return hits, true
 }
 
+// GtagsUndefinedRefLines は、定義の無い名前 word を参照している行（gtags の GSYMS、`global -xs`）
+// を返す。索引が無いか引けなければ ok = false。
+func GtagsUndefinedRefLines(ctx context.Context, word, dir string) (hits []DefHit, ok bool) {
+	if !GtagsAvailable(dir) {
+		return nil, false
+	}
+	hits, err := gtagsRefsWithFlag(ctx, word, dir, "-xs")
+	if err != nil {
+		return nil, false
+	}
+	return dropExcludedHits(hits), true
+}
+
 // ResolveRefSites は索引の生ヒットに、そのファイルを読んで分かることを付ける。
 // ファイルごとにコメント除去と関数範囲表を作る処理なので、絞り込みと上限を
 // 済ませた後の、実際に返すぶんだけに掛けること。
@@ -1114,7 +1134,10 @@ func gtagsRefsWithFlag(ctx context.Context, word, dir, flag string) ([]DefHit, e
 			return nil, err
 		}
 		// Cygwin global.exe が native pipe に書けず stdout が空のことがある（GtagsFindDefinitions と同症状）。
-		if len(bytes.TrimSpace(out)) == 0 {
+		if len(bytes.TrimSpace(out)) > 0 {
+			_directVerified.Store(true)
+		}
+		if len(bytes.TrimSpace(out)) == 0 && !_directVerified.Load() {
 			if recovered := recoverEmptyGlobalOutput(ctx, globalBin, dir, word, flag, "gtags-find-refs"); recovered != nil {
 				out = recovered
 			}
