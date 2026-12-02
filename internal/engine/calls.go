@@ -822,7 +822,8 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 			}
 		}
 	}
-	if len(res.Callers) == 0 && res.Hint == "" {
+	// ビルドの設定で行を全部切ったなら、名前はツリーに出てくる（索引に定義が無くても）
+	if len(res.Callers) == 0 && res.Hint == "" && res.CompiledOut == 0 {
 		res.Hint = e.unknownSymbol(ctx, name)
 		res.Unknown = res.Hint != ""
 	}

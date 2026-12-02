@@ -587,6 +587,7 @@ func Callers(r engine.CallersResult) string {
 	if len(r.Callers) == 0 && r.Unknown {
 		b.line("%s: no symbol of that name", r.Word)
 		b.hint(r.Hint)
+		b.hint(engine.ProfileHint(r.CompiledOut))
 		return b.String()
 	}
 	if len(r.Callers) == 0 {
