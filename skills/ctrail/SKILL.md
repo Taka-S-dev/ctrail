@@ -92,7 +92,7 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 | What is in this file? | `symbols FILE` (functions, then structs, typedefs, macros, globals, prototypes) |
 | Where does this text appear? | `search TEXT` — hits carry `[func@line]`; quote `"->next"` (text starting with `->` is an argument; put `--` before other text starting with `-`) |
 | The text has thousands of hits: where do they cluster? | `search TEXT --group dir` (or `func`, `file`); `--files` for the file names with counts |
-| Is this line compiled in? | `ifdef FILE:LINE --config FILE` (each `#if` on, off or undecided, with the names that decide it); without a profile it only reports the guard |
+| Is this line compiled in? | `ifdef FILE:LINE --config FILE` (each `#if` on, off or undecided, with the names that decide it; in a Kbuild tree also the Makefile lines that build the whole file); without a profile it only reports the guard |
 | A state machine | `states VAR` (`--type T` when the member name is shared, like `state`; states set through `WRITE_ONCE(s->st, X)` or a macro that assigns its argument are seen, but a setter macro that names the member itself, such as `SET_STATE(s, X)`, is not, so check `refs VAR --assign` too) |
 | Where to start reading / what depends on what | `structure`, `structure DIR` (see below) |
 | What does part A use from part B? | `structure --from A --to B`, with the labels of an `A>B` edge |
@@ -382,7 +382,16 @@ a macro defined differently under `#ifndef __KERNEL__`; `--no-profile` ignores
 the default from `.ctrail/config.json`. MCP inputs are `defines`, `undefs`, `config`,
 `only_built` and `no_profile`. `--only-built` (callers, callees, path, impact, refs) drops
 compiled-out rows; `path` never uses a compiled-out call. Use `ifdef FILE:LINE` with the profile
-to answer "is this built?" rather than reasoning about the flags yourself.
+to answer "is this built?" rather than reasoning about the flags yourself. In a Kbuild tree it
+also reads the Makefiles: `file built only when` lists the `obj-$(CONFIG_X) += foo.o` /
+`foo-$(CONFIG_Y) += bar.o` / `obj-$(CONFIG_Z) += dir/` lines the file depends on, and the answer
+includes them (rows show `[file built only with CONFIG_X (Makefile:LINE)]`). An `unknown (...)`
+frame, or a note that a directory's Makefile is missing or not checked, means that part was not
+read: say "not decided", not "built". In other build systems (autotools, CMake) whole-file
+conditions are not read, so `ifdef` only speaks for the `#if` around the line; check the build
+file yourself before saying a file is built.
+An `#else` row shows the condition it is taken under: `[#if CONFIG_X (else)]` is the `#else` of
+`#ifndef CONFIG_X`, built when `CONFIG_X` is set.
 
 ## Reporting
 

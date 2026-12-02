@@ -388,6 +388,9 @@ type IfdefResult struct {
 	Line    int                `json:"line"`
 	Guarded bool               `json:"guarded"`
 	Frames  []model.IfdefFrame `json:"frames"`
+	// Build はファイルまるごとのビルドの条件（Kbuild の obj-$(CONFIG_X) += foo.o など。
+	// 外側のディレクトリから）。Kbuild のツリーでなければ nil（読まない）
+	Build *search.FileGate `json:"build,omitempty"`
 	// Profile はビルドの設定で評価した答え（設定があるときだけ）
 	Profile *IfdefAnswer `json:"profile,omitempty"`
 }
@@ -400,12 +403,18 @@ type IfdefAnswer struct {
 	By []string `json:"by,omitempty"`
 	// Frames は Frames の各段（その分岐）の値。"true" / "false" / "unknown"
 	Frames []string `json:"frames,omitempty"`
+	// BuildFrames は Build の各段の値。"true" / "false" / "unknown"
+	BuildFrames []string `json:"build_frames,omitempty"`
 	// Sources は設定の出どころ
 	Sources []string `json:"sources,omitempty"`
+	// Unchecked は、ビルドのファイルがツリーに無くて条件を読めなかった上のディレクトリ。
+	// State が active でも、読んだ所までの答え（そこの条件で切れているかもしれない）
+	Unchecked []string `json:"unchecked,omitempty"`
 }
 
-// Ifdef は行を囲む #if / #ifdef を外側から並べる。ビルドの設定があれば、その行が
-// コンパイルされるかも答える（設定に無い名前で決まらなければ unknown）。
+// Ifdef は行を囲む #if / #ifdef を外側から並べる。Kbuild のツリーなら、ファイルが
+// ビルドされる条件（obj-$(CONFIG_X) += foo.o）も外側の段として添える。ビルドの設定が
+// あれば、その行がコンパイルされるかも答える（設定に無い名前で決まらなければ unknown）。
 func (e *Engine) Ifdef(ctx context.Context, file string, line int) (IfdefResult, error) {
 	abs := e.Abs(file)
 	stack, err := search.ExtractIfdefStack(abs, line)
@@ -416,14 +425,17 @@ func (e *Engine) Ifdef(ctx context.Context, file string, line int) (IfdefResult,
 		stack = []model.IfdefFrame{}
 	}
 	res := IfdefResult{File: e.Rel(abs), Line: line, Guarded: len(stack) > 0, Frames: stack}
+	if g := e.fileGate(abs); g != nil && (len(g.Frames) > 0 || g.Stop != "") {
+		res.Build = g
+	}
 	if p := e.ActiveProfile(ctx); p != nil {
-		le, err := p.EvalLine(abs, line)
+		ba, err := e.builtAt(p, abs, line)
 		if err != nil {
 			return res, err
 		}
 		a := &IfdefAnswer{Sources: p.Sources}
 		var built string
-		built, a.By = builtNote(p, le)
+		built, a.By = builtNote(ba)
 		a.State = map[string]string{"yes": "active", "no": "inactive", "unknown": "unknown"}[built]
 		for _, f := range stack {
 			s := "unknown"
@@ -431,6 +443,12 @@ func (e *Engine) Ifdef(ctx context.Context, file string, line int) (IfdefResult,
 				s = b.State.String()
 			}
 			a.Frames = append(a.Frames, s)
+		}
+		for _, s := range ba.gateFrames {
+			a.BuildFrames = append(a.BuildFrames, s.String())
+		}
+		if a.State == "active" && res.Build != nil {
+			a.Unchecked = res.Build.Unread
 		}
 		res.Profile = a
 	}

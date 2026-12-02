@@ -273,7 +273,7 @@ func (p *Profile) loadConfigText(text string, template bool) (int, int) {
 			continue
 		}
 		if m := reKconfigSet.FindStringSubmatch(t); m != nil {
-			p.kconfigValue(m[1], strings.TrimSpace(m[2]))
+			p.KconfigValue(m[1], strings.TrimSpace(m[2]))
 			n++
 			continue
 		}
@@ -323,10 +323,10 @@ func (p *Profile) loadConfigText(text string, template bool) (int, int) {
 	return n, skipped
 }
 
-// kconfigValue は .config の 1 行を、autoconf.h が作るのと同じ定義にする。
+// KconfigValue は .config の 1 行を、autoconf.h が作るのと同じ定義にする。
 // y は CONFIG_X が 1、m は CONFIG_X_MODULE が 1（CONFIG_X は定義されない）、
 // n は両方とも定義されない。文字列と数はそのままの値。
-func (p *Profile) kconfigValue(name, v string) {
+func (p *Profile) KconfigValue(name, v string) {
 	switch v {
 	case "y":
 		p.Define(name, "1")

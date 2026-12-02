@@ -25,7 +25,7 @@ To understand a function, call context first: signature, body (trimmed when long
 Which tool: log or error text -> logsite (before search); a backtrace -> stack; where defined -> def (half-known names: sym; a file's functions: symbols); who calls -> callers; what it calls -> callees; how A reaches B -> path; every use of a field, global or macro -> refs (assign=true writes, read=true reads; filter narrows before the cap, so assign=true filter=FLAG group=func sample=0 answers who sets a flag in one short call); what a change reaches -> impact (signature=true for a signature change), impact_diff for a patch; code -> body (a function) or read (lines); locks, exits and raises are heuristics: report what they flag as candidates and read the lines; hooks (function-pointer variables); members, typeof, targets (where a pointer call goes); macro, expand, enum, value (constants); ifdef; states (a state machine); includes, includers; unused, cycles, hubs, structure (the shape of the tree).
 Calls through function pointers are followed only where the functions are stored by name or in a table of a known type, and calls built with ## are not seen, so "no callers" means "no callers seen", not "unused". Rows carry when (the if/case a call runs under) and #if conditions. NAME@FILE picks one of several same-named static functions; a C++ qualified name (ns::foo, Class::method) picks definitions by their ctags scope in def, body, callees and callers, while refs matches only the last name.
 Text answers are cut at max_chars (default 24000; 0 = no cap) and the cut line says what to narrow; json=true and format=dot|mermaid return data or a graph. For a big answer prefer filter, group, dir and limit to json.
-A build profile (defines NAME[=VALUE], undefs, config: .config or #define headers relative to the root; or a default in .ctrail/config.json, which no_profile ignores) makes #if evaluated: rows under a false #if are marked compiled out by the profile and only_built drops them; path never uses such calls; names the profile does not give stay unknown. Without one, #if is only reported.`
+A build profile (defines NAME[=VALUE], undefs, config: .config or #define headers relative to the root; or a default in .ctrail/config.json, which no_profile ignores) makes #if evaluated: rows under a false #if are marked compiled out by the profile and only_built drops them; path never uses such calls; names the profile does not give stay unknown. In a Kbuild tree the profile also applies the Makefile conditions on whole files (obj-$(CONFIG_X) += foo.o): a file it leaves out is compiled out like a false #if. Without one, #if is only reported.`
 
 // Serve は root を対象に MCP サーバーを stdio で動かす。
 func Serve(ctx context.Context, root string) error {
@@ -821,7 +821,7 @@ func register(s *mcp.Server, e *engine.Engine) {
 			return out(in.JSONOpt, r, func() string { return render.Read(r) })
 		})
 
-	addTool(s, reg, &mcp.Tool{Name: "ifdef", Description: "The #if blocks around a line, outermost first; evaluated only with a build profile (active, inactive or unknown)."},
+	addTool(s, reg, &mcp.Tool{Name: "ifdef", Description: "The #if blocks around a line, outermost first; evaluated only with a build profile (active, inactive or unknown). In a Kbuild tree it also lists the Makefile lines that decide whether the whole file is built."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ifdefIn) (*mcp.CallToolResult, any, error) {
 			ctx, err := e.WithProfile(ctx, in.ProfileMarkOpt.spec())
 			if err != nil {

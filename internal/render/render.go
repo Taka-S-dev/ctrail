@@ -34,6 +34,14 @@ func cond(c *engine.Cond) string {
 	if len(c.If) > 0 {
 		s = "  [#if " + strings.Join(c.If, " && ") + "]"
 	}
+	if len(c.Build) > 0 && c.AnswerRepeat && len(c.Unset) == 0 && len(c.Configured) == 0 {
+		return "  [file gate and profile answer as above]"
+	}
+	if len(c.Build) > 0 && c.BuildRepeat {
+		s += "  [file gate as above]"
+	} else if len(c.Build) > 0 {
+		s += "  [file built only with " + strings.Join(c.Build, " && ") + "]"
+	}
 	by := strings.Join(c.By, ", ")
 	switch c.Built {
 	case "no":
@@ -1343,6 +1351,13 @@ func Ifdef(r engine.IfdefResult) string {
 	tail := func() {
 		if p := r.Profile; p != nil {
 			s := "profile: " + p.State
+			if len(p.Unchecked) > 0 {
+				// 上のディレクトリの条件を読めていない。「コンパイルされる」と言い切らない
+				s += " as far as read (not checked: " + strings.Join(p.Unchecked, ", ") + " has no Makefile or Kbuild in the tree)"
+				if len(p.Unchecked) > 1 {
+					s = strings.Replace(s, " has no ", " have no ", 1)
+				}
+			}
 			if len(p.By) > 0 {
 				what := "decided by "
 				if p.State == "unknown" {
@@ -1359,8 +1374,44 @@ func Ifdef(r engine.IfdefResult) string {
 			}
 		}
 	}
+	build := func() {
+		g := r.Build
+		if g == nil {
+			return
+		}
+		if len(g.Frames) > 0 {
+			b.line("file built only when (Kbuild; outermost first, all must hold):")
+		}
+		for i, f := range g.Frames {
+			st := ""
+			if r.Profile != nil && i < len(r.Profile.BuildFrames) {
+				st = "  -> " + r.Profile.BuildFrames[i]
+			}
+			more := ""
+			if f.More > 0 {
+				more = fmt.Sprintf(" (+%d more line(s))", f.More)
+			}
+			if f.Text == "" {
+				b.line("  %s  %s%s", f.At, f.Cond, st)
+				continue
+			}
+			b.line("  %s  %s%s  [%s]%s", f.At, f.Text, more, f.Cond, st)
+		}
+		if g.Stop != "" {
+			if len(g.Frames) == 0 {
+				b.line("file-level build conditions (Kbuild): none found; %s", g.Stop)
+			} else {
+				b.line("  (%s)", g.Stop)
+			}
+		}
+		if r.Profile == nil && len(g.Frames) > 0 {
+			// 設定が無いと、ほかの問いの行にはこの条件が出ない（どの行も同じ条件で、長くなる）
+			b.hint("rows of callers, refs and the other lists mark this file condition only when a build profile is given (--config .config or --define CONFIG_X)")
+		}
+	}
 	if !r.Guarded {
 		b.line("%s: not inside any #if", loc(r.File, r.Line))
+		build()
 		tail()
 		return b.String()
 	}
@@ -1381,6 +1432,7 @@ func Ifdef(r engine.IfdefResult) string {
 		}
 		b.line("  %d  #%s %s%s", f.Line, f.Directive, f.Condition, st)
 	}
+	build()
 	tail()
 	return b.String()
 }

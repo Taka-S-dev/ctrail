@@ -1,0 +1,2 @@
+obj-y += fs/
+obj-$(CONFIG_DRV) += drv/

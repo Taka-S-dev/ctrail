@@ -349,6 +349,15 @@ type Cond struct {
 	Built string `json:"built,omitempty"`
 	// By は Built の決め手の名前と設定での値（unknown なら、設定に無い名前）
 	By []string `json:"by,omitempty"`
+	// Build は、設定があるとき、ファイルまるごとのビルドの条件（Kbuild の
+	// obj-$(CONFIG_X) += foo.o など）のうち、真と決まらなかった段（"CONFIG_X (dir/Makefile:12)"）。
+	// 行が #if の外でも、ファイルがビルドされなければその行はコンパイルされない
+	Build []string `json:"build,omitempty"`
+	// BuildRepeat は、同じ一覧の前の行と Build が同じこと（文章では繰り返さない。同じ
+	// サブシステムの行はみな、その Makefile の同じ条件を持つ）。AnswerRepeat は、#if が
+	// 無く、設定での答え（Built と By）も前の行と同じこと
+	BuildRepeat  bool `json:"-"`
+	AnswerRepeat bool `json:"-"`
 }
 
 var reSimpleCond = regexp.MustCompile(`^(!?)\s*(?:defined\s*\(\s*([A-Za-z_]\w*)\s*\)|defined\s+([A-Za-z_]\w*)|([A-Za-z_]\w*))$`)
@@ -397,11 +406,26 @@ func (e *Engine) condNotes(ctx context.Context, locs []Loc) []*Cond {
 			continue
 		}
 		// どの #if にも入らない行は、設定に依らずコンパイルされるので何も添えない
-		if le, err := p.EvalLine(abs, l.Line); err == nil && (out[i] != nil || le.State != search.TriTrue) {
+		if a, err := e.builtAt(p, abs, l.Line); err == nil && (out[i] != nil || a.state != search.TriTrue) {
 			if out[i] == nil {
 				out[i] = &Cond{}
 			}
-			out[i].Built, out[i].By = builtNote(p, le)
+			out[i].Built, out[i].By = builtNote(a)
+			out[i].Build = gateNotes(a)
+		}
+	}
+	seenBuild, seenAnswer := map[string]bool{}, map[string]bool{}
+	for _, c := range out {
+		if c == nil || len(c.Build) == 0 {
+			continue
+		}
+		k := strings.Join(c.Build, " && ")
+		c.BuildRepeat = seenBuild[k]
+		seenBuild[k] = true
+		if len(c.If) == 0 {
+			a := k + " | " + c.Built + " | " + strings.Join(c.By, ", ")
+			c.AnswerRepeat = seenAnswer[a]
+			seenAnswer[a] = true
 		}
 	}
 	fs := e.unsetFlags(ctx, flags)

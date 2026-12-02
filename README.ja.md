@@ -82,7 +82,7 @@ ctrail impact hand_state
 | `read FILE[:START[-END]]` | ファイルの一部（文字コードを直して） |
 | `logsite "TEXT"` | 貼り付けたログの行・エラーの文・書式の文字列から、それを出すソースの行へ。合う順に。日本語のメッセージや Shift-JIS / EUC-JP のソースも探せる。行に重さ（`ERROR:`）が書いてあれば、その重さで出す所を、別の重さで出す所（道具の `FATAL` の終わり方）より上に並べる。`--group dir\|file\|func` は、同じ文を出す所が多いとき、フォルダ・ファイル・関数ごとに数える |
 | `stack [TEXT]` | 貼り付けたバックトレース（gdb、サニタイザー、Valgrind、カーネルの oops、WinDbg / Visual Studio、addr2line、名前の並び。TEXT が無ければ標準入力）の各フレームを定義に当て、外側のフレームが内側を呼んでいるかを確かめる。直接、ラッパーのマクロ、関数ポインタ、スタックに無い関数を挟んで（インライン化されたもの）のどれかを示し、つながらなかった段を最後にまとめる |
-| `ifdef FILE:LINE` | 行を囲む `#if`。ビルドの設定があれば、それぞれが有効か無効か決まらないか |
+| `ifdef FILE:LINE` | 行を囲む `#if`（`#else` はその枝に入る条件で出す）。Kbuild のツリーでは、ファイルまるごとがビルドされるかを決める Makefile の行も。ビルドの設定があれば、それぞれが有効か無効か決まらないか |
 | `states VAR` | 状態変数の遷移表。`WRITE_ONCE` や引数へ代入するマクロを通した遷移も含む（`--type T` で 1 つの struct のメンバーだけ） |
 | `members TYPE` | struct・union のメンバーを書かれた順に（typedef は辿る）。`#if`、ビット幅、配列の大きさ付き。`--layout` で各メンバーの位置と大きさの見積もり（`--abi lp64\|ilp32\|llp64`） |
 | `typeof FILE:LINE EXPR` | その行での `s->method` など（変数かメンバーの並び）の struct の型 |
@@ -159,6 +159,16 @@ does not decide」（決まらない）が付きます（JSON の `built` は `y
 設定が与える値を使い（`expand MaxHeapTuplesPerPage --define BLCKSZ=8192` なら 8192 が入る）、
 設定で無効な `#define` は使いません。`raises`・`exits`・`hooks` は行に印を
 付けるだけです。MCP の入力は `defines`・`undefs`・`config`・`only_built`・`no_profile` です。
+
+Kbuild のツリー（Linux や、`Makefile`・`Kbuild` で `obj-y`・`obj-$(CONFIG_X)` を使うツリー）では、
+ファイルまるごとも設定で決めます。`ext4-$(CONFIG_FS_VERITY) += verity.o` なら `fs/ext4/verity.c`
+のどの行にも `CONFIG_FS_VERITY` が要り、`obj-$(CONFIG_X) += dir/` はディレクトリまるごとに
+掛かります。そのファイルの行は、設定でファイルが無効になるか決まらないとき
+`[file built only with CONFIG_X (Makefile:LINE)]` が付き、`--only-built` は設定で外れるファイルの
+行を落とします。`m` の `CONFIG_X` はビルドされるとみなし、`--undef CONFIG_X` だけを渡せば
+無効とみなします。Makefile に名前の無いファイルや、読めない行（`$(subst ...)`、`CONFIG_` で
+ない名前の `ifeq`）は決まらないままです。ほかのビルドの仕組み（autotools、CMake、ふつうの
+Makefile）はここでは読みません。
 
 `callers`・`callees`・`path`・`impact`・`states`・`includes`・`includers`（と `cycles`）は、
 `--format dot` か `--format mermaid`（MCP では `format`）で、文章の代わりにグラフの記述を

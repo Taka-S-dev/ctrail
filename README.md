@@ -82,7 +82,7 @@ ctrail impact hand_state
 | `read FILE[:START[-END]]` | lines of a file, decoded |
 | `logsite "TEXT"` | from a pasted log line, error message or format string to the source lines that print it, best first; Japanese messages and Shift-JIS / EUC-JP sources work too. A level written in the line (`ERROR:`) ranks the sites that print at that level above those that print at another (a `FATAL` exit of a tool); `--group dir\|file\|func` counts the places per folder, file or function when many print the same text |
 | `stack [TEXT]` | from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg / Visual Studio, addr2line, or plain names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next: directly, through a wrapper macro, a function pointer, or a function missing from the stack (probably inlined); the links it cannot connect are listed at the end |
-| `ifdef FILE:LINE` | the `#if` blocks around a line; with a build profile, whether each one is on, off or not decided |
+| `ifdef FILE:LINE` | the `#if` blocks around a line (an `#else` shows the condition it is taken under); in a Kbuild tree also the Makefile lines that decide whether the whole file is built; with a build profile, whether each one is on, off or not decided |
 | `states VAR` | a state variable as a transition table, including states set through `WRITE_ONCE` or a macro that assigns its argument (`--type T` for one struct's member) |
 | `members TYPE` | the members of a struct or union in declaration order, typedefs followed, with their `#if`, bit widths and array sizes; `--layout` estimates each member's offset and size (`--abi lp64\|ilp32\|llp64`) |
 | `typeof FILE:LINE EXPR` | the struct type of `s->method` (or any variable or member chain) at a line |
@@ -162,6 +162,16 @@ uses the profile to choose among several `#define`s, and `expand`, `macro`, `enu
 use the values it gives (`expand MaxHeapTuplesPerPage --define BLCKSZ=8192` puts 8192 in) and
 skip `#define`s it compiles out; `raises`, `exits` and `hooks` only mark
 their rows. MCP inputs: `defines`, `undefs`, `config`, `only_built`, `no_profile`.
+
+In a Kbuild tree (Linux, or any tree whose `Makefile`/`Kbuild` files use `obj-y` /
+`obj-$(CONFIG_X)`), the profile also decides whole files: `ext4-$(CONFIG_FS_VERITY) += verity.o`
+means every line of `fs/ext4/verity.c` needs `CONFIG_FS_VERITY`, and `obj-$(CONFIG_X) += dir/`
+covers a whole directory. Rows in such a file get `[file built only with CONFIG_X (Makefile:LINE)]`
+when the profile turns the file off or does not decide it, and `--only-built` drops a file the
+profile leaves out. A `CONFIG_X` set to `m` counts as built; `--undef CONFIG_X` alone counts as
+off. A file the Makefile does not list, or a line it cannot read (`$(subst ...)`, `ifeq` on
+something other than a `CONFIG_` option), stays undecided. Other build systems (autotools,
+CMake, plain Makefiles) are not read for this.
 
 `callers`, `callees`, `path`, `impact`, `states`, `includes` and `includers` (and `cycles`)
 print a graph with `--format dot` or `--format mermaid` (MCP `format`) instead of text.

@@ -607,6 +607,12 @@ func (e *Engine) markCompiledOut(ctx context.Context, fs []UnusedFunc) {
 		switch {
 		case hasZeroCond(c.If):
 			fs[i].CompiledOut = "under #if 0"
+		case c.Built == "no" && len(c.If) == 0:
+			// #if の外: ファイルまるごとが設定で外れる（Kbuild の obj-$(CONFIG_X)）
+			fs[i].CompiledOut = "the build profile leaves this file out"
+			if len(c.Build) > 0 {
+				fs[i].CompiledOut += " (" + strings.Join(c.Build, ", ") + ")"
+			}
 		case c.Built == "no":
 			fs[i].CompiledOut = "the build profile turns this #if off"
 			if len(c.By) > 0 {

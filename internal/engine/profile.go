@@ -100,6 +100,11 @@ func (e *Engine) addToProfile(p *search.Profile, s ProfileSpec) error {
 		if err != nil {
 			return err
 		}
+		if strings.HasPrefix(name, "CONFIG_") && (val == "y" || val == "m" || val == "n") {
+			// .config と同じに読む（m は CONFIG_X_MODULE が 1 で、CONFIG_X は定義されない）
+			p.KconfigValue(name, val)
+			continue
+		}
 		p.Define(name, val)
 	}
 	for _, u := range s.Undefs {
@@ -204,8 +209,67 @@ func (e *Engine) compiledOut(ctx context.Context, file string, line int) bool {
 	if p == nil || file == "" || line < 1 {
 		return false
 	}
-	le, err := p.EvalLine(e.Abs(file), line)
-	return err == nil && le.State == search.TriFalse
+	a, err := e.builtAt(p, e.Abs(file), line)
+	return err == nil && a.state == search.TriFalse
+}
+
+// fileGate は abs のファイルまるごとのビルドの条件（Kbuild の obj-$(CONFIG_X) など）。
+// Kbuild のツリーでなければ nil。
+func (e *Engine) fileGate(abs string) *search.FileGate {
+	return search.KbuildFor(e.Root).Gate(abs)
+}
+
+// builtAnswer は行が設定でコンパイルされるかの答え（#if とファイルまるごとの条件を合わせたもの）。
+type builtAnswer struct {
+	state search.Tri
+	by    []string // 決め手（分からないなら分からなかった名前）。Describe の形
+	// gate はファイルまるごとの条件（条件のある段が無ければ nil）
+	gate       *search.FileGate
+	gateState  search.Tri
+	gateFrames []search.Tri // gate の段ごとの値
+}
+
+// builtAt は abs の line 行が設定 p でコンパイルされるかを、行を囲む #if と、ファイルが
+// ビルドされる条件（Kbuild）の両方で答える。どちらかが偽なら偽、どちらも真なら真。
+func (e *Engine) builtAt(p *search.Profile, abs string, line int) (builtAnswer, error) {
+	le, err := p.EvalLine(abs, line)
+	if err != nil {
+		return builtAnswer{}, err
+	}
+	a := builtAnswer{state: le.State}
+	for _, n := range le.Names {
+		a.by = append(a.by, p.Describe(n))
+	}
+	g := e.fileGate(abs)
+	if g == nil || len(g.Frames) == 0 {
+		return a, nil
+	}
+	gs, gby, frames := p.EvalGate(g)
+	a.gate, a.gateState, a.gateFrames = g, gs, frames
+	switch {
+	case gs == a.state:
+		a.by = append(a.by, gby...)
+	case gs == search.TriFalse, a.state == search.TriTrue:
+		// ファイルが切れている、または行は真でファイルが決まらない
+		a.state, a.by = gs, gby
+	}
+	return a, nil
+}
+
+// gateNotes はファイルまるごとの条件のうち、真と決まらなかった段を行に添える形にする
+// （"CONFIG_FS_VERITY (fs/ext4/Makefile:19)"）。
+func gateNotes(a builtAnswer) []string {
+	var out []string
+	if a.gate == nil || a.gateState == search.TriTrue {
+		return nil
+	}
+	for i, f := range a.gate.Frames {
+		if i < len(a.gateFrames) && a.gateFrames[i] == search.TriTrue {
+			continue
+		}
+		out = append(out, f.Cond+" ("+f.At+")")
+	}
+	return out
 }
 
 // countDropped は切れているとして落とした行を数える。
@@ -258,18 +322,14 @@ func (e *Engine) dropCompiledOut(ctx context.Context, sites []search.CallSite) [
 }
 
 // builtNote は設定での評価を、行に添える形にする。
-func builtNote(p *search.Profile, le search.LineEval) (string, []string) {
-	var by []string
-	for _, n := range le.Names {
-		by = append(by, p.Describe(n))
-	}
-	switch le.State {
+func builtNote(a builtAnswer) (string, []string) {
+	switch a.state {
 	case search.TriTrue:
-		return "yes", by
+		return "yes", a.by
 	case search.TriFalse:
-		return "no", by
+		return "no", a.by
 	}
-	return "unknown", by
+	return "unknown", a.by
 }
 
 // ProfileHint は only-built で落とした行の数を言う（落としていなければ空）。
