@@ -126,6 +126,8 @@ type RaisesResult struct {
 	PointerCalls []string `json:"pointer_calls,omitempty"`
 	Elapsed      string   `json:"elapsed,omitempty"`
 	Hint         string   `json:"hint,omitempty"`
+	// Filtered は重さを選んで聞かれたこと（文章でも重さごとに切らずに全部を書く）
+	Filtered bool `json:"-"`
 }
 
 const (
@@ -177,6 +179,7 @@ func (e *Engine) Raises(ctx context.Context, o RaisesOptions) (RaisesResult, err
 			}
 		}
 	}
+	res.Filtered = len(want) > 0
 
 	type node struct {
 		name, abs string

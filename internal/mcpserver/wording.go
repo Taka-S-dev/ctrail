@@ -48,6 +48,7 @@ var (
 		regexp.MustCompile(`\(callers --arg \d+\)`),
 		regexp.MustCompile(`\(--json\)`),
 		regexp.MustCompile(`raise --top`),
+		regexp.MustCompile(`--limit shows more`),
 		regexp.MustCompile(`\(--steps shows each\)`),
 	}
 	// render.Fit の知らせ: "... output cut at N characters: M more line(s) not shown"、続けて

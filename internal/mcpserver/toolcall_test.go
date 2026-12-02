@@ -149,6 +149,7 @@ func TestWordingForMCP(t *testing.T) {
 	reg.tools["macro"] = schemaOf[macroIn]("macro")
 	reg.tools["read"] = schemaOf[readIn]("read")
 	reg.tools["path"] = schemaOf[pathIn]("path")
+	reg.tools["logsite"] = schemaOf[logsiteIn]("logsite")
 	cases := []struct{ tool, in, want string }{
 		{"refs", "hint: capped: 100 of 300; narrow with --filter, --assign, --read or --dir (they apply before the cap), or use --group",
 			"hint: capped: 100 of 300; narrow with filter, assign=true, read=true or dir (they apply before the cap), or use group"},
@@ -161,6 +162,7 @@ func TestWordingForMCP(t *testing.T) {
 		{"macro", "hint: set by configure: pass --define BLCKSZ=VALUE or --config with the generated header",
 			`hint: set by configure: pass defines=["BLCKSZ=VALUE"] or config with the generated header`},
 		{"search", `12 hit(s) for "x"; more from --offset 10`, `12 hit(s) for "x"; more from offset=10`},
+		{"logsite", `62 place(s) (searched for "x"; showing 10 of 58, --limit shows more)`, `62 place(s) (searched for "x"; showing 10 of 58, limit shows more)`},
 		{"path", "hint: `--all` lists other routes, and `path` on a middle function narrows it",
 			"hint: `all=true` lists other routes, and the path tool on a middle function narrows it"},
 		{"refs", "warning: the index is missing; run `ctrail index`", "warning: the index is missing; run the index tool"},

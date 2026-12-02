@@ -2495,7 +2495,8 @@ func Logsite(r engine.LogsiteResult) string {
 	if len(r.Groups) > 0 {
 		head := fmt.Sprintf("%d place(s) that can print this %s, counted per %s (searched for %s", r.Stmts, what, r.Group, quoted(r.Pieces))
 		if r.More > 0 {
-			head += fmt.Sprintf("; showing %d of %d", len(r.Groups), len(r.Groups)+r.More)
+			// 数は書かない（--limit には上限があり、全部は出せないことがある）
+			head += fmt.Sprintf("; showing %d of %d, --limit shows more", len(r.Groups), len(r.Groups)+r.More)
 		}
 		b.line("%s)", head)
 		w := 0
@@ -2800,8 +2801,9 @@ func Raises(r engine.RaisesResult) string {
 	for _, g := range r.Groups {
 		b.line("%s (%d):", g.Level, len(g.Sites))
 		for i, s := range g.Sites {
-			// 1 つの重さ（数十の Assert）で、ほかの重さが隠れないように
-			if i == raisesPerLevel {
+			// 1 つの重さ（数十の Assert）で、ほかの重さが隠れないように。重さを選んで
+			// 聞かれたら切らない（切った行の勧める --level がそれなので）
+			if i == raisesPerLevel && !r.Filtered {
 				b.line("  ... %d more %s site(s) (--level %q lists them all)", len(g.Sites)-i, g.Level, g.Level)
 				break
 			}
