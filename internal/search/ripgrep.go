@@ -70,9 +70,17 @@ func Search(ctx context.Context, opts Options) ([]model.Match, error) {
 // ctx のキャンセル・期限切れは ctx のエラーとして返す（errors.Is で見分けられる）。
 // 0件の成功に混ぜると、呼び出し側は探せなかったものを「無い」と言い切ってしまう。
 func SearchHits(ctx context.Context, opts Options) (Hits, error) {
+	if encs := autoEncodings(opts); encs != nil && opts.SortPath && opts.MaxResults > 0 {
+		return sortedHitsByEncoding(ctx, opts, encs)
+	}
+	return collectHits(ctx, opts, SearchStream)
+}
+
+// collectHits は stream の当たりを上限まで集める。
+func collectHits(ctx context.Context, opts Options, stream func(context.Context, Options, func(model.Match) error) error) (Hits, error) {
 	var h Hits
 	perFile := map[string]int{}
-	err := SearchStream(ctx, opts, func(m model.Match) error {
+	err := stream(ctx, opts, func(m model.Match) error {
 		if opts.MaxPerFile > 0 {
 			// rg には MaxPerFile+1 件まで頼んである。+1 件目が来たファイルは切れている
 			// （ちょうど MaxPerFile 件のファイルを「切った」と言わないため）
@@ -91,6 +99,40 @@ func SearchHits(ctx context.Context, opts Options) (Hits, error) {
 	})
 	if err != nil {
 		return Hits{}, err
+	}
+	return h, nil
+}
+
+// sortedHitsByEncoding は、パスの順で上限まで読む検索を符号化ごとに走らせて混ぜる。
+// 1 本ずつ続けて読むと、UTF-8 で上限に届いたところで止まり、パスの順で前にある
+// Shift-JIS や EUC-JP の当たりを見ないまま「前から N 件」と答えてしまう。
+func sortedHitsByEncoding(ctx context.Context, opts Options, encs []string) (Hits, error) {
+	var h Hits
+	seen := map[string]bool{}
+	for _, enc := range encs {
+		o := opts
+		o.Encoding = enc
+		got, err := collectHits(ctx, o, searchStreamOnce)
+		if err != nil {
+			return Hits{}, err
+		}
+		h.Truncated = h.Truncated || got.Truncated
+		for _, m := range got.Matches {
+			k := m.File + "\x00" + strconv.Itoa(m.Line)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			if enc != "" {
+				m.NonUTF8, m.Encoding = true, enc
+			}
+			h.Matches = append(h.Matches, m)
+		}
+	}
+	SortMatches(h.Matches)
+	if len(h.Matches) > opts.MaxResults {
+		h.Matches = h.Matches[:opts.MaxResults]
+		h.Truncated = true
 	}
 	return h, nil
 }

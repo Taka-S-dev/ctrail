@@ -147,13 +147,27 @@ func (e *Engine) Search(ctx context.Context, o SearchOptions) (SearchResult, err
 	return res, nil
 }
 
-// searchSortCap は、当たりを全部集めてから並べる上限。これより多ければ rg にパスの順で
-// 読ませて、要る件数で止める（rg は 1 本のスレッドで読むが、前から要る分だけなので速い。
-// 多い当たりを全部集めて並べるほうが、JSON を読むぶん遅い）。
-const searchSortCap = 2000
+// searchSortCap は、当たりを全部集めてから並べる上限。これより多ければ、パスの順で読んだ
+// rg の答えを使う（rg は 1 本のスレッドで読むが、前から要る分だけで止まる）。
+// 後ろのページ（--offset が大きい）は、パスの順の rg がツリーの大半を 1 本のスレッドで
+// 読むことになるので、頼まれた件数の searchSortScale 倍（searchSortMax まで）は集めて
+// みる。
+const (
+	searchSortCap   = 2000
+	searchSortScale = 4
+	searchSortMax   = 20000
+)
 
 // sortedSearch は当たりをパスと行の順で返す。rg は複数のスレッドで読むので、そのままの
 // 順では --offset のページが呼ぶたびに変わり、当たりが抜けたり重なったりする。
+//
+// 2 本の rg を同時に走らせ、先に答えが決まったほうを使う:
+//   - 複数のスレッドで searchSortCap+1 件（後ろのページはもっと）まで集める rg。上限に届かずに終われば全部が
+//     手元にあるので、並べて前から切る（当たりの少ない語は、こちらが速い）
+//   - パスの順に読み、要る件数で止まる rg（--sort path）。答えは常に正しい（当たりの
+//     多い語は前の方のファイルだけで止まるので、こちらが速い）
+//
+// 順に走らせると、当たりの多い語は 2 本ぶんの時間がかかっていた。
 func sortedSearch(ctx context.Context, opts search.Options) ([]model.Match, error) {
 	want := opts.MaxResults
 	if want == 0 {
@@ -162,28 +176,46 @@ func sortedSearch(ctx context.Context, opts search.Options) ([]model.Match, erro
 		search.SortMatches(ms)
 		return ms, err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // 負けたほうの rg を止める
+
+	type answer struct {
+		ms  []model.Match
+		err error
+	}
+	allCh, sortCh := make(chan answer, 1), make(chan answer, 1)
 	all := opts
-	all.MaxResults = max(searchSortCap+1, want)
-	ms, err := search.Search(ctx, all)
-	if err != nil {
-		return nil, err
-	}
-	if len(ms) < all.MaxResults {
-		// 全部を集めた
-		search.SortMatches(ms)
-		if len(ms) > want {
-			ms = ms[:want]
+	all.MaxResults = max(searchSortCap, min(want*searchSortScale, searchSortMax), want) + 1
+	go func() {
+		ms, err := search.Search(ctx, all)
+		if err == nil && len(ms) >= all.MaxResults {
+			// 上限に届いた。全部ではないので、パスの順の答えを待つ
+			ms = nil
 		}
-		return ms, nil
+		allCh <- answer{ms, err}
+	}()
+	go func() {
+		sorted := opts
+		sorted.SortPath = true
+		ms, err := search.Search(ctx, sorted)
+		sortCh <- answer{ms, err}
+	}()
+	var a answer
+	select {
+	case a = <-allCh:
+		if a.err == nil && a.ms == nil {
+			a = <-sortCh
+		}
+	case a = <-sortCh:
 	}
-	sorted := opts
-	sorted.SortPath = true
-	ms, err = search.Search(ctx, sorted)
-	if err != nil {
-		return nil, err
+	if a.err != nil {
+		return nil, a.err
 	}
-	search.SortMatches(ms)
-	return ms, nil
+	search.SortMatches(a.ms)
+	if len(a.ms) > want {
+		a.ms = a.ms[:want]
+	}
+	return a.ms, nil
 }
 
 // rgContext は前後の行数を search.Options の約束に直す（0 は rg の既定の 6 行になるので -1）。
