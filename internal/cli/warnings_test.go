@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -95,5 +96,34 @@ func TestMaxCharsCoversWarningOrIsRejected(t *testing.T) {
 	}
 	if n := len([]rune(out.String())); n > 300 || !strings.Contains(out.String(), "warning:") {
 		t.Errorf("--max-chars 300 printed %d characters:\n%s", n, out.String())
+	}
+}
+
+// 注意の分を引いた予算で JSON を切っても、知らせには利用者の --max-chars を書く
+func TestJSONCutReportsTheGivenLimit(t *testing.T) {
+	dir := staleRoot(t)
+	var b strings.Builder
+	b.WriteString("int x(void){return 0;}\n")
+	for i := 0; i < 60; i++ {
+		b.WriteString("int y" + strconv.Itoa(i) + "(void){return x();}\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.c"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"--root", dir, "--json", "--max-chars", "600", "callers", "x"}, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, errOut.String())
+	}
+	var v struct {
+		Cut struct {
+			Max int `json:"max_chars"`
+		} `json:"output_cut"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &v); err != nil {
+		t.Fatalf("want one JSON value, got %q: %v", out.String(), err)
+	}
+	if len(v.Warnings) == 0 || v.Cut.Max != 600 {
+		t.Errorf("want a warning and output_cut.max_chars 600, got %s", out.String())
 	}
 }

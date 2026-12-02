@@ -132,7 +132,7 @@ func (c *call) emitGraph(format string, v any, text func() string, graph func(st
 	g := graph(format)
 	if !c.implicitMax && *c.maxChars > 0 {
 		wc := render.GraphComment(format, w)
-		g = render.FitGraph(g, format, *c.maxChars-utf8.RuneCountInString(wc))
+		g = render.ReportLimit(render.FitGraph(g, format, *c.maxChars-utf8.RuneCountInString(wc)), *c.maxChars)
 	}
 	_, err := io.WriteString(c.out, g+render.GraphComment(format, w))
 	return err

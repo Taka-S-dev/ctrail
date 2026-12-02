@@ -2181,7 +2181,7 @@ func DiffImpact(r engine.DiffImpactResult) string {
 // これより小さいと、切ったことの知らせと索引の注意が入らず、切れた答えが完全に見える。
 const MinMaxChars = 300
 
-// CheckMaxChars は max_chars の値を確かめる。0（CLI は切らない、MCP は既定の上限）か MinMaxChars 以上。
+// CheckMaxChars は max_chars の値を確かめる。0（切らない）か MinMaxChars 以上。
 func CheckMaxChars(n int) error {
 	if n == 0 || n >= MinMaxChars {
 		return nil

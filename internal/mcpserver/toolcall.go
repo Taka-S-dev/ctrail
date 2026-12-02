@@ -80,6 +80,8 @@ func toolCalls(reg *registry, e *engine.Engine) mcp.Middleware {
 					continue
 				}
 				t.Text = reg.wordingFor(name, t.Text, r.IsError)
+				// 切った知らせには、読み替えの分を引いた予算でなく、渡された上限を書く
+				t.Text = render.ReportLimit(t.Text, max)
 			}
 			if !r.IsError {
 				fitResult(r, max)

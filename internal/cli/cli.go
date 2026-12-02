@@ -104,6 +104,7 @@ func (c *call) emit(v any, text func() string) error {
 		if !c.implicitMax {
 			max = *c.maxChars
 		}
+		max0 := max
 		w := c.indexWarning(v)
 		if w != "" && max > 0 {
 			max -= utf8.RuneCountInString(w) + 20
@@ -122,8 +123,10 @@ func (c *call) emit(v any, text func() string) error {
 		}
 		out, _ = render.AddJSONWarnings(out, ws)
 		out = addElapsedMS(out)
+		// 注意の分を引いた予算で切ったので、知らせには利用者の上限を書く
+		out = []byte(render.ReportLimit(string(out), max0))
 		if note != "" {
-			fmt.Fprintln(c.notes, "ctrail: "+note)
+			fmt.Fprintln(c.notes, "ctrail: "+render.ReportLimit(note, max0))
 		}
 		_, err = c.out.Write(out)
 		return err

@@ -185,11 +185,12 @@ func outGraph(e *engine.Engine, o JSONOpt, g GraphOpt, v any, draw func() string
 	case !render.IsGraphFormat(g.Format):
 		return nil, nil, errors.New("format must be " + strings.Join(render.GraphFormats, " or ") + " (or omitted for text)")
 	}
-	max := o.MaxChars
-	if max <= 0 {
-		max = mcpMaxChars
+	// 書かれなければ入力の形の既定（mcpMaxChars）が入る。0 は文章と同じく切らない
+	gr := graph(g.Format)
+	if o.MaxChars > 0 {
+		gr = render.FitGraph(gr, g.Format, o.MaxChars)
 	}
-	r := text(render.FitGraph(graph(g.Format), g.Format, max))
+	r := text(gr)
 	if e != nil {
 		if w := e.AnswerWarning(v); w != "" {
 			r.Content = append(r.Content, &mcp.TextContent{Text: w})
@@ -854,12 +855,11 @@ func register(s *mcp.Server, e *engine.Engine) {
 				if err != nil {
 					return nil, nil, err
 				}
-				// 上限は関数ごとに割る（後ろから切ると、後の関数がまるごと消える）
+				// 上限は関数ごとに割る（後ろから切ると、後の関数がまるごと消える）。0 は切らない
 				max := in.MaxChars
-				if max <= 0 {
-					max = mcpMaxChars
+				if max > 0 {
+					max -= utf8.RuneCountInString(e.StaleWarning())
 				}
-				max -= utf8.RuneCountInString(e.StaleWarning())
 				return outIndexed(e, in.JSONOpt, r, func() string { return render.ContextManyFit(r, max) })
 			}
 			r, err := e.Context(ctx, in.Word, in.File, in.Line)
