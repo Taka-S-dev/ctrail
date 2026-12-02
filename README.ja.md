@@ -9,11 +9,11 @@ gtags・ctags・ripgrep を通して C/C++ のコードを読む道具です。�
 ```
 $ ctrail callers rx_parse --depth 3
 callers of rx_parse (gtags, depth 3)
-  rx_read  net/rx.c:15  call 17: int n = rx_parse(len);
-    handle  app/main.c:3  call 5: return rx_read(len);
-      main  app/main.c:8  call 10: handle(3);
-    rx_ops  net/rx.c:25  call 25: static struct ops rx_ops = { .read = rx_read };  [pointer table]
-      rx_dispatch  net/rx.c:27  call 29: return rx_ops.read(len);  [via pointer]
+  rx_read  net/rx.c:17  (def 15): int n = rx_parse(len);
+    handle  app/main.c:5  (def 3): return rx_read(len);
+      main  app/main.c:10  (def 8): handle(3);
+    rx_ops  net/rx.c:25: static struct ops rx_ops = { .read = rx_read };  [pointer table]
+      rx_dispatch  net/rx.c:29  (def 27): return rx_ops.read(len);  [via pointer]
 
 $ ctrail impact RX_BUSY
 impact of RX_BUSY (define; net/rx.h:2): 4 function(s) in 3 level(s)
@@ -68,7 +68,7 @@ ctrail impact hand_state
 | `sym PATTERN` | 名前が正規表現に合うシンボル（`^` と `$` で端を固定できる） |
 | `search PATTERN` | テキスト検索。ヒットはパスと行の順（`--offset` のページが毎回同じ）。日本語など ASCII でない文字は Shift-JIS と EUC-JP のファイルでも探す（ヒットに `read as sjis` と付く）。ヒットごとに囲む関数と `#if` を付ける。`--group func\|file\|dir` は全部のヒットを関数・ファイル・ディレクトリごとに数え、`--files` はファイルと数だけを並べる |
 | `refs NAME` | 呼び出しに限らない全部の使用。メンバーとしての使用か変数としての使用かの印付き。`--assign` で書き込みだけ（`WRITE_ONCE`、`atomic_set`、`memcpy` や、引数へ書き込むマクロ・短い関数を通した書き込みも含む。本体を読まない関数へアドレスを渡す行は「書くかもしれない」として別に出す）、`--read` で読みだけ、`--group value,func` で数える、`--type T` で 1 つの struct のメンバーだけ、`--receiver EXPR` で 1 つの受け手を通す使用だけ（`MyProc->x`）、`--global` で変数だけ |
-| `callers NAME` | 誰が呼んでいるか。上へ辿る（`--depth`）。関数ポインタの表とラッパーマクロも通す。`--arg N` で各呼び出しが渡す引数（マクロを計算した値も）、`--value V` でその引数が V に合う呼び出しだけ（文字、正規表現、計算した値が同じもの。`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` なら `GIN_EXCLUSIVE` も残る）、`--held` で各呼び出しの所で持っているロック（`--depth 2` 以上なら、上の段の呼び出し元が持っているロックも）、`--group func|file|dir` で行を並べる代わりに直接の呼び出しを関数・ファイル・ディレクトリごとに数える。最初の行に呼び出し・関数・ファイルの数が出る。関数ポインタの変数（フック）なら、それを通して呼んでいる所。yacc の文法のアクションの中の呼び出しも数える（行には規則の名前が出る）。同じ名前の構造体のタグ、名前を使うだけの `#define` の本体、登録を外す呼び出し（unregister）は、呼び出しにも登録にも数えない。`static` は、それを `#include` する `.c` や、それが `#include` する `.c` からも呼べるとみる |
+| `callers NAME` | 誰が呼んでいるか。上へ辿る（`--depth`）。関数ポインタの表とラッパーマクロも通す。`--arg N` で各呼び出しが渡す引数（マクロを計算した値も）、`--value V` でその引数が V に合う呼び出しだけ（文字、正規表現、計算した値が同じもの。`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` なら `GIN_EXCLUSIVE` も残る）、`--held` で各呼び出しの所で持っているロック（`--depth 2` 以上なら、上の段の呼び出し元が持っているロックも）、`--group func|file|dir` で行を並べる代わりに直接の呼び出しを関数・ファイル・ディレクトリごとに数える。最初の行に呼び出し・関数・ファイルの数が出る。関数ポインタの変数（フック）なら、それを通して呼んでいる所。yacc の文法のアクションの中の呼び出しも数える（行には規則の名前が出る）。同じ名前の構造体のタグ、名前を使うだけの `#define` の本体、登録を外す呼び出し（unregister）は、呼び出しにも登録にも数えない。`static` は、それを `#include` する `.c` や、それが `#include` する `.c` からも呼べるとみる。各行は呼び出しの行を指し、呼び出し元の関数の定義の行を `(def N)` で添える。`EXPORT_SYMBOL(f)` などの書き出しの行は呼び出し元に並べず、1 回だけ書き添える。関数ポインタの表を返すだけの関数からは、それより上へ辿らない |
 | `callees NAME\|FILE:LINE[-END]` | 何を呼んでいるか（行の範囲も可）。それぞれの定義と、その確かさ。`*` は読みに行く価値のあるもの（ログやエラーの文の組み立て、短い取り出しの関数は外す）。関数ポインタを通す呼び出しには、届きうる関数を付ける |
 | `targets MEMBER\|FILE:LINE` | 関数ポインタのメンバーか変数を通る呼び出しが、どの関数に届きうるか |
 | `path FROM TO` | 2 つの関数の間の呼び出しの経路を 1 本（`--depth` は既定 4、最大 10。大きい値は上限に切ったと言う）。要れば関数ポインタも通し、一番弱い段で確かさを示す。`--all` で違う経路をいくつか（`--max` は既定 3、最大 10）。索引のどこにも無い名前は、探す前にそう答える。システムコールは `sys_NAME`、`__x64_sys_NAME`、`SYSCALL_DEFINE3(NAME)` の名前でも指せる（`def`、`body`、`context`、`stack` でも） |

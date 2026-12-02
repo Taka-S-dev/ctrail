@@ -693,8 +693,9 @@ func Callers(r engine.CallersResult) string {
 			if n.Arg != "" {
 				stop += fmt.Sprintf("  arg %d: %s", r.Arg, clip(n.Arg, 60)) + argValue(n.ArgValue)
 			}
-			b.line("%s%s  %s  call %d: %s%s", indent, name, loc(n.File, n.Line), n.CallLine, clip(n.Text, 100), stop)
-			moreCallRows(&b, indent+"  ", n.MoreCalls, r.Arg, r.Held)
+			// 開いて読むのは呼び出しの行。関数の定義の行は (def N) で添える
+			b.line("%s%s  %s%s: %s%s", indent, name, loc(n.File, n.CallLine), defAt(n.Line, n.CallLine), clip(n.Text, 100), stop)
+			moreCallRows(&b, indent+"  ", n.File, n.MoreCalls, r.Arg, r.Held)
 			walk(n.Callers, indent+"  ")
 		}
 	}
@@ -847,7 +848,7 @@ func argValue(v string) string {
 const moreCallRowsMax = 3
 
 // moreCallRows は、呼び出し元の関数の中の 2 つ目からの呼び出しを、その関数の下に書く。
-func moreCallRows(b *buf, indent string, ms []engine.MoreCall, arg int, withHeld bool) {
+func moreCallRows(b *buf, indent, file string, ms []engine.MoreCall, arg int, withHeld bool) {
 	if len(ms) == 0 {
 		return
 	}
@@ -873,8 +874,17 @@ func moreCallRows(b *buf, indent string, ms []engine.MoreCall, arg int, withHeld
 		if m.Arg != "" {
 			s += fmt.Sprintf("  arg %d: %s", arg, clip(m.Arg, 60)) + argValue(m.ArgValue)
 		}
-		b.line("%s  call %d: %s%s", indent, m.CallLine, clip(m.Text, 100), s)
+		b.line("%s  %s: %s%s", indent, loc(file, m.CallLine), clip(m.Text, 100), s)
 	}
+}
+
+// defAt は呼び出しの行 call の後ろに添える、呼び出し元の関数の定義の行。同じ行か、
+// 分からなければ空。
+func defAt(def, call int) string {
+	if def <= 0 || def == call {
+		return ""
+	}
+	return fmt.Sprintf("  (def %d)", def)
 }
 
 func Callees(r engine.CalleesResult) string {
@@ -1229,7 +1239,11 @@ func Impact(r engine.ImpactResult) string {
 			if f.PointerOnly {
 				extra += "  [called only through pointers]"
 			}
-			b.line("  %s  %s  %s %s at %d%s%s", f.Func, loc(f.File, f.Line), verb, f.Via, f.CallLine, extra, cond(f.Cond))
+			at := f.CallLine
+			if at <= 0 {
+				at = f.Line
+			}
+			b.line("  %s  %s  %s %s%s%s%s", f.Func, loc(f.File, at), verb, f.Via, defAt(f.Line, at), extra, cond(f.Cond))
 		}
 	}
 	if r.Untyped > 0 {

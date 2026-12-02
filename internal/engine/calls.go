@@ -901,6 +901,16 @@ func (e *Engine) Callees(ctx context.Context, o CalleesOptions) (CalleesResult, 
 		return res, err
 	}
 	res.Caller = name
+	// FILE:LINE で関数の中の行を渡されても、見出しは def と同じ定義の行（名前の行）にする
+	if res.EndLine == 0 {
+		if lines, err := search.CachedLines(abs); err == nil {
+			for _, fr := range search.CachedFunctionRanges(abs) {
+				if fr.Start <= line && line <= fr.End && fr.Name == name && !fr.Table {
+					res.Line = signatureNameLine(lines, fr)
+				}
+			}
+		}
+	}
 	res.Truncated = truncated
 	res.Callees = level.direct
 	res.Indirect = level.indirect

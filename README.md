@@ -8,11 +8,11 @@ AI agent or by hand. One Go binary: a command line, and the same questions as MC
 ```
 $ ctrail callers rx_parse --depth 3
 callers of rx_parse (gtags, depth 3)
-  rx_read  net/rx.c:15  call 17: int n = rx_parse(len);
-    handle  app/main.c:3  call 5: return rx_read(len);
-      main  app/main.c:8  call 10: handle(3);
-    rx_ops  net/rx.c:25  call 25: static struct ops rx_ops = { .read = rx_read };  [pointer table]
-      rx_dispatch  net/rx.c:27  call 29: return rx_ops.read(len);  [via pointer]
+  rx_read  net/rx.c:17  (def 15): int n = rx_parse(len);
+    handle  app/main.c:5  (def 3): return rx_read(len);
+      main  app/main.c:10  (def 8): handle(3);
+    rx_ops  net/rx.c:25: static struct ops rx_ops = { .read = rx_read };  [pointer table]
+      rx_dispatch  net/rx.c:29  (def 27): return rx_ops.read(len);  [via pointer]
 
 $ ctrail impact RX_BUSY
 impact of RX_BUSY (define; net/rx.h:2): 4 function(s) in 3 level(s)
@@ -68,7 +68,7 @@ ctrail impact hand_state
 | `sym PATTERN` | symbols whose name matches a regex (`^` and `$` anchor it) |
 | `search PATTERN` | text search, hits in path and line order (so `--offset` pages are stable); a pattern with Japanese or other non-ASCII text is also looked for in Shift-JIS and EUC-JP files (the hit says `read as sjis`), each hit with its enclosing function and `#if` blocks; `--group func\|file\|dir` counts every hit per function, file or directory instead, `--files` lists only the files with counts |
 | `refs NAME` | every use, not only calls, each marked as a member or variable use; `--assign` for writes (also through `WRITE_ONCE`, `atomic_set`, `memcpy` and macros or short functions that write their argument; an address passed to a function whose body is not read is listed apart as "may write"), `--read` for reads, `--group value,func` to count, `--type T` for one struct's member, `--receiver EXPR` for uses through one receiver (`MyProc->x`), `--global` for the variable only |
-| `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes (with the value once macros are computed), `--value V` keeps the calls whose argument matches V as text, a regex or the same value (`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` also keeps `GIN_EXCLUSIVE`), `--held` the locks held at each call (with `--depth 2` or more, also the locks the callers above hold), `--group func|file|dir` counts the direct calls per function, file or directory instead of listing them; the first line gives the number of calls, functions and files. For a function-pointer variable (a hook), the calls made through it. Calls in yacc grammar actions count (the row names the rule); a struct tag of the same name, a `#define` body that only mentions it and an unregister call are not taken as calls or registrations; a `static` is reachable from a `.c` file that `#include`s it or that it `#include`s |
+| `callers NAME` | who calls it, walking up (`--depth`), through pointer tables and wrapper macros; `--arg N` shows what each call passes (with the value once macros are computed), `--value V` keeps the calls whose argument matches V as text, a regex or the same value (`--arg 2 --value BUFFER_LOCK_EXCLUSIVE` also keeps `GIN_EXCLUSIVE`), `--held` the locks held at each call (with `--depth 2` or more, also the locks the callers above hold), `--group func|file|dir` counts the direct calls per function, file or directory instead of listing them; the first line gives the number of calls, functions and files. For a function-pointer variable (a hook), the calls made through it. Calls in yacc grammar actions count (the row names the rule); a struct tag of the same name, a `#define` body that only mentions it and an unregister call are not taken as calls or registrations; a `static` is reachable from a `.c` file that `#include`s it or that it `#include`s. Each row links the call line, with the caller's definition line as `(def N)`; `EXPORT_SYMBOL(f)` and similar export lines are noted once, not listed as callers; a function that only returns a pointer table is not walked further up |
 | `callees NAME\|FILE:LINE[-END]` | what it calls (or a range of lines calls), each with its definition and how sure that is; `*` marks the ones worth reading (not logging or error-message helpers or short getters); calls through function pointers come with the functions they can reach |
 | `targets MEMBER\|FILE:LINE` | which functions a call through a function-pointer member or variable can reach |
 | `path FROM TO` | one call path between two functions (`--depth`, default 4, max 10; a larger value says it was capped), through function pointers when needed, rated by its weakest hop; `--all` for several different paths (`--max`, default 3, max 10). A name found nowhere in the index is reported before any search. A system call can be named `sys_NAME`, `__x64_sys_NAME` or `SYSCALL_DEFINE3(NAME)` (also in `def`, `body`, `context` and `stack`) |
