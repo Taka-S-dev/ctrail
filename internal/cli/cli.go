@@ -220,7 +220,7 @@ func init() {
 		{"sym", "PATTERN [--kind K] [--case] [--limit N] [--path P]", "find symbols whose NAME matches a regex", cmdSym},
 		{"search", "PATTERN [--regex] [--word] [--case] [--glob G] [--dir D] [--context N] [--limit N] [--offset N] [--enc E] [--group func|file|dir] [--files]", "text search, with the enclosing function of each hit (--group: counts per function, file or directory)", cmdSearch},
 		{"refs", "NAME [--assign|--read] [--filter F] [--group value|func|file[,..]] [--dir D] [--limit N]", "every use of NAME, not only calls", cmdRefs},
-		{"callers", "NAME [--depth N] [--dir D] [--glob G] [--arg N] [--held] [--format dot|mermaid]", "who calls NAME, walking up (and what each passes as argument N, or which locks it holds)", cmdCallers},
+		{"callers", "NAME [--depth N] [--dir D] [--glob G] [--arg N] [--held] [--group func|file|dir] [--format dot|mermaid]", "who calls NAME, walking up (and what each passes as argument N, or which locks it holds; --group: counts per function, file or directory)", cmdCallers},
 		{"callees", "NAME|FILE:LINE|FILE:START-END [--depth N] [--all] [--preview N] [--format dot|mermaid]", "what a function (or a range of lines) calls, with each definition and how sure it is", cmdCallees},
 		{"path", "FROM TO [--depth N] [--dir D] [--format dot|mermaid]", "one call path from FROM down to TO (path F F: a loop back to F, i.e. recursion)", cmdPath},
 		{"impact", "NAME|--diff FILE [--signature] [--depth N] [--dir D] [--limit N] [--format dot|mermaid]", "what a change to NAME (or a whole diff) can reach, level by level", cmdImpact},

@@ -241,13 +241,17 @@ func cmdCallers(ctx context.Context, c *call) error {
 	arg := c.fs.Int("arg", 0, "show what each call passes as its N-th argument (1-based), with counts per value")
 	held := c.fs.Bool("held", false, "show the locks each caller holds at the call line (a heuristic: see `locks`)")
 	value := c.fs.String("value", "", "with --arg: keep only calls whose argument matches this (text, a regex, or the same macro value)")
+	group := c.fs.String("group", "", "count the direct calls per func, file or dir instead of listing them")
 	format := c.graphFlag()
 	prof := c.profileFlags()
 	if err := c.parse(); err != nil {
 		return err
 	}
-	if err := c.need(1, "callers NAME [--depth N] [--dir D] [--glob G] [--arg N [--value V]] [--held]"); err != nil {
+	if err := c.need(1, "callers NAME [--depth N] [--dir D] [--glob G] [--arg N [--value V]] [--held] [--group func|file|dir]"); err != nil {
 		return err
+	}
+	if err := render.CheckCallersGroup(*group); err != nil {
+		return usageError("callers NAME --group func|file|dir")
 	}
 	e, err := c.engine()
 	if err != nil {
@@ -260,7 +264,8 @@ func cmdCallers(ctx context.Context, c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.emitGraph(*format, r, func() string { return render.Callers(r) }, func(f string) string { return render.CallersGraph(r, f) })
+	c.clampNote("depth", r.Depth)
+	return c.emitGraph(*format, r, func() string { return render.CallersBy(r, *group) }, func(f string) string { return render.CallersGraph(r, f) })
 }
 
 // funcTarget は NAME か FILE:LINE を受け取る。

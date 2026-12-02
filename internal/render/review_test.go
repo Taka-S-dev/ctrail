@@ -29,7 +29,7 @@ func TestCallersCountsRowsPastTheCap(t *testing.T) {
 		top = append(top, n)
 	}
 	out := Callers(engine.CallersResult{Word: "x", Depth: 2, Callers: top})
-	want := fmt.Sprintf("... %d more rows", 900-maxRows*3)
+	want := fmt.Sprintf("... %d more of 900 rows not shown", 900-maxRows*3)
 	if !strings.Contains(out, want) {
 		t.Errorf("want %q, got the tail %q", want, out[len(out)-120:])
 	}

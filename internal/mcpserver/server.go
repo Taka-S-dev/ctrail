@@ -286,6 +286,7 @@ type callersIn struct {
 	Arg   int    `json:"arg,omitempty" jsonschema:"1-based argument position: show what each call passes there, with counts per value (who passes NULL, which lengths)"`
 	Value string `json:"value,omitempty" jsonschema:"with arg: keep only calls whose argument matches this, as text, a regex over the whole argument, or the same value once macros are computed (GIN_EXCLUSIVE matches BUFFER_LOCK_EXCLUSIVE)"`
 	Held  bool   `json:"held,omitempty" jsonschema:"show the locks each caller holds at the call line, and with depth >= 2 the locks the callers above hold (heuristic, from the same scan as the locks tool)"`
+	Group string `json:"group,omitempty" jsonschema:"func, file or dir: count the direct calls per group instead of listing them"`
 	GraphOpt
 	ProfileOpt
 	JSONOpt
@@ -651,7 +652,10 @@ func register(s *mcp.Server, e *engine.Engine) {
 			if err != nil {
 				return nil, nil, err
 			}
-			return outGraph(e, in.JSONOpt, in.GraphOpt, r, func() string { return render.Callers(r) }, func(f string) string { return render.CallersGraph(r, f) })
+			if err := render.CheckCallersGroup(in.Group); err != nil {
+				return nil, nil, err
+			}
+			return outGraph(e, in.JSONOpt, in.GraphOpt, r, func() string { return render.CallersBy(r, in.Group) }, func(f string) string { return render.CallersGraph(r, f) })
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "locks", Description: "Lock context inside one function: each acquire and release (spin_lock, mutex_lock, down/up, rcu_read_lock, lock_sock, LWLockAcquire, LockBuffer, pthread_mutex_*, CRYPTO_THREAD_*, and names shaped like *_lock / *_unlock), the locks held at each call, the returns that leave a lock held, and releases of a lock not taken on that path. Followed per path through if/else, switch, loops and goto. START_CRIT_SECTION/END_CRIT_SECTION and HOLD_INTERRUPTS/RESUME_INTERRUPTS are tracked as held states. A heuristic: locks are matched by argument text (no aliasing); locks taken inside callees are seen when the name looks like a lock, or when x = F(...) calls a function that returns with x's lock held (one level). Calls to macros made with a lock held are left out unless all=true. Use callers held=true for the locks held at each call of a function (e.g. one ending in _locked)."},

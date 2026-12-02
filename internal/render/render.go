@@ -5,6 +5,7 @@ package render
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -541,7 +542,26 @@ func Callers(r engine.CallersResult) string {
 		b.hint(engine.ProfileHint(r.CompiledOut))
 		return b.String()
 	}
-	b.line("callers of %s (%s, depth %d)", r.Word, r.Engine, r.Depth)
+	// 見出しに数を書く（切られても、何件あるかは分かるように）
+	b.line("callers of %s (%s, depth %d): %s", r.Word, r.Engine, r.Depth, callerCounts(r))
+	// 引数の値ごとの数は答えの要なので、行の一覧より先に書く（--max-chars で切られない）
+	if len(r.Args) > 0 {
+		var parts []string
+		for i, a := range r.Args {
+			if i == 15 {
+				parts = append(parts, fmt.Sprintf("+%d more", len(r.Args)-15))
+				break
+			}
+			parts = append(parts, fmt.Sprintf("%s%s x%d", clip(a.Value, 40), argValue(a.Resolved), a.Count))
+		}
+		b.line("arg %d by value: %s", r.Arg, strings.Join(parts, ", "))
+	}
+	if r.Value != "" {
+		b.line("kept %d call(s) whose arg %d matches %s (text, regex, or the same macro value)", r.Matched, r.Arg, r.Value)
+		if r.ValueUnread > 0 {
+			b.line("left out %d call(s) whose argument could not be read", r.ValueUnread)
+		}
+	}
 	if r.Locked {
 		more := ""
 		if !r.Held {
@@ -550,11 +570,13 @@ func Callers(r engine.CallersResult) string {
 		b.line("the name ends in _locked: each caller is expected to hold the lock%s", more)
 	}
 	rows := 0
+	var hidden []string // 書かなかった行の場所（どこにあるかを数えて言う）
 	var walk func(ns []engine.CallerNode, indent string)
 	walk = func(ns []engine.CallerNode, indent string) {
 		for _, n := range ns {
 			rows++
 			if rows > maxRows*3 {
+				hidden = append(hidden, "  "+loc(n.File, n.Line))
 				walk(n.Callers, indent) // 書かずに数える（残りの行数を正しく言う）
 				continue
 			}
@@ -623,26 +645,136 @@ func Callers(r engine.CallersResult) string {
 	}
 	walk(r.Callers, "  ")
 	if rows > maxRows*3 {
-		b.line("  ... %d more rows (lower --depth, or use --json)", rows-maxRows*3)
-	}
-	if len(r.Args) > 0 {
-		var parts []string
-		for i, a := range r.Args {
-			if i == 15 {
-				parts = append(parts, fmt.Sprintf("+%d more", len(r.Args)-15))
-				break
-			}
-			parts = append(parts, fmt.Sprintf("%s%s x%d", clip(a.Value, 40), argValue(a.Resolved), a.Count))
+		how := "narrow with --dir or --glob, or count them with --group dir"
+		if r.Depth > 1 {
+			how = "narrow with --dir, --glob or a lower --depth, or count them with --group dir"
 		}
-		b.line("arg %d by value: %s", r.Arg, strings.Join(parts, ", "))
-	}
-	if r.Value != "" {
-		b.line("kept %d call(s) whose arg %d matches %s (text, regex, or the same macro value)", r.Matched, r.Arg, r.Value)
-		if r.ValueUnread > 0 {
-			b.line("left out %d call(s) whose argument could not be read", r.ValueUnread)
+		b.line("  ... %d more of %d rows not shown; where they are:", rows-maxRows*3, rows)
+		for _, l := range cutSummary(hidden, 480) {
+			b.line("  %s", l)
 		}
+		b.line("  ... %s", how)
 	}
 	dropped()
+	b.hint(r.Hint)
+	b.hint(engine.ProfileHint(r.CompiledOut))
+	return b.String()
+}
+
+// callerCounts は呼び出し元の数: 直接の呼び出し（同じ関数の中の 2 つ目からも数える）、
+// その関数とファイルの数、深さが 2 以上なら全部の段の行の数。
+func callerCounts(r engine.CallersResult) string {
+	calls := 0
+	funcs, files := map[string]bool{}, map[string]bool{}
+	for _, n := range r.Callers {
+		calls += 1 + len(n.MoreCalls)
+		funcs[n.Func+"\x00"+n.File] = true
+		files[n.File] = true
+	}
+	s := fmt.Sprintf("%d call(s) in %d function(s) in %d file(s)", calls, len(funcs), len(files))
+	if r.Depth > 1 {
+		rows := 0
+		var count func(ns []engine.CallerNode)
+		count = func(ns []engine.CallerNode) {
+			for _, n := range ns {
+				rows++
+				count(n.Callers)
+			}
+		}
+		count(r.Callers)
+		s += fmt.Sprintf("; %d row(s) over all levels", rows)
+	}
+	return s
+}
+
+// CallersBy は by が空なら Callers、そうでなければ CallersGrouped。
+func CallersBy(r engine.CallersResult, by string) string {
+	if by == "" {
+		return Callers(r)
+	}
+	return CallersGrouped(r, by)
+}
+
+// CheckCallersGroup は callers の group（func、file、dir、空）を確かめる。
+func CheckCallersGroup(by string) error {
+	switch by {
+	case "", "func", "file", "dir":
+		return nil
+	}
+	return fmt.Errorf("group must be func, file or dir, not %q", by)
+}
+
+// CallersGrouped は呼び出し元を、直接の呼び出しについて by（func、file、dir）ごとに数える。
+// 行を並べる代わりに、どこから多く呼ばれているかを短く言う。
+func CallersGrouped(r engine.CallersResult, by string) string {
+	var b buf
+	if len(r.Callers) == 0 {
+		return Callers(r)
+	}
+	type group struct {
+		key   string
+		calls int
+		funcs map[string]bool
+		files map[string]bool
+	}
+	at := map[string]*group{}
+	var gs []*group
+	for _, n := range r.Callers {
+		var k string
+		switch by {
+		case "func":
+			k = n.Func
+			if k == "" {
+				k = "(registration)"
+			}
+			if n.File != "" {
+				k += "  " + n.File
+			}
+		case "file":
+			k = n.File
+		default:
+			k = path.Dir(strings.ReplaceAll(n.File, `\`, "/")) + "/"
+		}
+		g := at[k]
+		if g == nil {
+			g = &group{key: k, funcs: map[string]bool{}, files: map[string]bool{}}
+			at[k] = g
+			gs = append(gs, g)
+		}
+		g.calls += 1 + len(n.MoreCalls)
+		g.funcs[n.Func] = true
+		g.files[n.File] = true
+	}
+	sort.SliceStable(gs, func(i, j int) bool { return gs[i].calls > gs[j].calls })
+	b.line("callers of %s (%s) by %s: %s; %d group(s)", r.Word, r.Engine, by, callerCounts(r), len(gs))
+	if r.Depth > 1 {
+		b.line("(the groups count the direct callers only; the levels above are not counted)")
+	}
+	for i, g := range gs {
+		if i == maxRows {
+			b.line("  ... %d more group(s)", len(gs)-i)
+			break
+		}
+		var fs []string
+		for f := range g.funcs {
+			if f != "" {
+				fs = append(fs, f)
+			}
+		}
+		sort.Strings(fs)
+		sample := ""
+		if by != "func" && len(fs) > 0 {
+			if len(fs) > 4 {
+				fs = append(fs[:4], "…")
+			}
+			sample = "  " + strings.Join(fs, ", ")
+		}
+		extra := ""
+		if by == "dir" {
+			extra = fmt.Sprintf(" in %d file(s)", len(g.files))
+		}
+		b.line("  %s  %d call(s)%s%s", g.key, g.calls, extra, sample)
+	}
 	b.hint(r.Hint)
 	b.hint(engine.ProfileHint(r.CompiledOut))
 	return b.String()
