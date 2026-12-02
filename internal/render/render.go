@@ -389,6 +389,9 @@ func Search(r engine.SearchResult) string {
 		if h.Func != "" {
 			where = fmt.Sprintf(" [%s@%d]", h.Func, h.FuncAt)
 		}
+		if h.Encoding != "" {
+			where += " (read as " + h.Encoding + ")"
+		}
 		b.line("  %s%s  %s", loc(h.File, h.Line), where, clip(h.Text, 140))
 		if len(h.Ifdef) > 0 {
 			b.line("      under %s", strings.Join(h.Ifdef, " > "))

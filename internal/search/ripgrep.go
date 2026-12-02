@@ -487,6 +487,54 @@ func matchID(file string, line, col int) string {
 // 読む goroutine が rg の stdout を読んで matchCh に積み、呼び出し元の goroutine が
 // callback を呼ぶ。分けておくと、書き込みが詰まっても rg のパイプが満杯にならない。
 func SearchStream(ctx context.Context, opts Options, callback func(model.Match) error) error {
+	encs := autoEncodings(opts)
+	if encs == nil {
+		return searchStreamOnce(ctx, opts, callback)
+	}
+	// 日本語などの ASCII でない文字を探すときは、UTF-8 のほかに Shift-JIS と EUC-JP でも
+	// 読む。rg はパターンを UTF-8 のバイトで比べるので、Shift-JIS のファイルの同じ文字には
+	// 当たらない（古い C のコードには多い）。同じ行は 1 回だけ渡す
+	seen := map[string]bool{}
+	for _, enc := range encs {
+		o := opts
+		o.Encoding = enc
+		stopped := false
+		err := searchStreamOnce(ctx, o, func(m model.Match) error {
+			k := m.File + "\x00" + strconv.Itoa(m.Line)
+			if seen[k] {
+				return nil
+			}
+			seen[k] = true
+			if enc != "" {
+				m.NonUTF8, m.Encoding = true, enc
+			}
+			err := callback(m)
+			stopped = errors.Is(err, ErrStop)
+			return err
+		})
+		if err != nil || stopped {
+			return err
+		}
+	}
+	return nil
+}
+
+// autoEncodings は、符号化を指定されずに ASCII でない文字を探すとき、順に読む符号化
+// （"" は rg の既定の UTF-8）。それ以外は nil。
+func autoEncodings(opts Options) []string {
+	if opts.Encoding != "" {
+		return nil
+	}
+	for i := 0; i < len(opts.Pattern); i++ {
+		if opts.Pattern[i] >= 0x80 {
+			return []string{"", "sjis", "euc-jp"}
+		}
+	}
+	return nil
+}
+
+// searchStreamOnce は SearchStream の 1 回の rg（1 つの符号化）。
+func searchStreamOnce(ctx context.Context, opts Options, callback func(model.Match) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

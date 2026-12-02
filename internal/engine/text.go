@@ -29,15 +29,17 @@ type SearchOptions struct {
 
 // Hit はテキスト検索の1件。
 type Hit struct {
-	File    string              `json:"file"`
-	Line    int                 `json:"line"`
-	Col     int                 `json:"col,omitempty"`
-	Text    string              `json:"text"`
-	Func    string              `json:"func,omitempty"`      // ヒットを囲む関数
-	FuncAt  int                 `json:"func_line,omitempty"` // その関数の開始行
-	Ifdef   []string            `json:"ifdef,omitempty"`     // 囲む #if の条件（外側から）
-	NonUTF8 bool                `json:"non_utf8,omitempty"`
-	Context []model.SnippetLine `json:"context,omitempty"`
+	File    string   `json:"file"`
+	Line    int      `json:"line"`
+	Col     int      `json:"col,omitempty"`
+	Text    string   `json:"text"`
+	Func    string   `json:"func,omitempty"`      // ヒットを囲む関数
+	FuncAt  int      `json:"func_line,omitempty"` // その関数の開始行
+	Ifdef   []string `json:"ifdef,omitempty"`     // 囲む #if の条件（外側から）
+	NonUTF8 bool     `json:"non_utf8,omitempty"`
+	// Encoding は UTF-8 でなく読んだ符号化（ASCII でない文字を探したとき: "sjis"、"euc-jp"）
+	Encoding string              `json:"encoding,omitempty"`
+	Context  []model.SnippetLine `json:"context,omitempty"`
 }
 
 type SearchResult struct {
@@ -110,7 +112,7 @@ func (e *Engine) Search(ctx context.Context, o SearchOptions) (SearchResult, err
 
 	syms := map[string][]search.Symbol{}
 	for _, m := range matches {
-		h := Hit{File: e.Rel(m.File), Line: m.Line, Col: m.Col, Text: strings.TrimRight(m.Text, "\r\n"), NonUTF8: m.NonUTF8}
+		h := Hit{File: e.Rel(m.File), Line: m.Line, Col: m.Col, Text: strings.TrimRight(m.Text, "\r\n"), NonUTF8: m.NonUTF8, Encoding: m.Encoding}
 		if isCLike(m.File) {
 			if stack, _ := search.ExtractIfdefStack(m.File, m.Line); len(stack) > 0 {
 				for _, f := range stack {

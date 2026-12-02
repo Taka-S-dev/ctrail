@@ -21,6 +21,8 @@ type Match struct {
 	IfdefStack []IfdefFrame  `json:"ifdef_stack,omitempty"`
 	Query      string        `json:"query,omitempty"`
 	NonUTF8    bool          `json:"non_utf8,omitempty"` // ripgrep が UTF-8 として復号できず SJIS/EUC-JP フォールバックを使用
+	// Encoding は、日本語などを探したとき UTF-8 ではなく読んだ符号化（"sjis"、"euc-jp"）
+	Encoding string `json:"encoding,omitempty"`
 	// マッチ行を含む関数（C 系ファイルのみ・特定できた場合のみ）。
 	// ヒットを関数単位でまとめてから本体を読めるようにする。
 	EnclosingFunc *EnclosingFunc `json:"enclosing_function,omitempty"`
