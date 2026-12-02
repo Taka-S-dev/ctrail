@@ -166,12 +166,23 @@ JSON とグラフも同じ上限に収める（MCP は既定で、CLI は利用�
 公式の Go SDK（`github.com/modelcontextprotocol/go-sdk`）で、CLI のコマンドと同じ名前の
 ツールを出す（`def`、`callers` など。接頭辞は付けない。クライアントが
 `mcp__ctrail__def` のように名前空間を付ける）。引数の型は Go の構造体で書き、
-JSON Schema は SDK が作る。
+JSON Schema は構造体から自前で組む（`schema.go`）。SDK の推論では説明しか付けられず、
+選べる値（`enum`）・範囲・既定を書けないため。範囲の外の値は丸めずに、引数の一覧を添えて断る。
 
-- 返すのは CLI と同じ文章。`json: true` で JSON
-- エラーはツールの結果（`isError`）として返す。AI が読んで直せるように、理由を書く
-- サーバーの `instructions` に、最初に `status` を呼ぶこと、問いに合うツールの選び方、
-  見えないものを短く書く
+- 返すのは CLI と同じ文章。`json: true` で JSON。`max_chars` は既定 24000、0 は CLI と
+  同じく切らない
+- エラーはツールの結果（`isError`）として返す。AI が読んで直せるように、理由と正しい
+  引数の一覧を書く。よくある書き違い（`def` の `word`、文字列で渡した配列）は読み替える
+- 答えの hint や誤りの文は CLI と共通なので、`--dir` や `` `ctrail index --update` `` を
+  ツールの引数の書き方（`dir`、`index {"update":true}`）に読み替えてから返す
+  （`wording.go`）。読み替えるのは説明の行と決まった言い回しだけで、ソースの行は触らない
+- ツールの一覧は毎回の会話に載るので短くする。ツールの説明は「何に答えるか、近いツールとの
+  違い、大事な注意1つ」まで。ビルドの設定・`json`・`max_chars` の説明は `instructions` に
+  1度だけ書き、引数には付けない
+- `structure` は地図を読むだけにし、作るのは `index` の `only: "structure"` に分ける
+  （読むだけの印を付けて、確認なしで通せるように）
+- `progressToken` 付きの呼び出しには、答えが出るまで 2 秒ごとに経過を知らせる
+- サーバーの `instructions` に、問いに合うツールの選び方と見えないものを短く書く
 - 調査の起点になるツール（status・context・def・search・callers・callees・body）に
   `_meta["anthropic/alwaysLoad"]` を付ける。ツールの定義を後から検索して読み込む
   クライアントでは、付けないとエージェントに自前の検索とファイルの読み込みしか見えない。

@@ -291,8 +291,8 @@ func TestReserveForWarning(t *testing.T) {
 	if got := reserveFor(JSONOpt{MaxChars: 300}, w); got.MaxChars != 300-len(w) {
 		t.Errorf("max_chars 300: got %d", got.MaxChars)
 	}
-	if got := reserveFor(JSONOpt{}, w); got.MaxChars != mcpMaxChars-len(w) {
-		t.Errorf("default: got %d", got.MaxChars)
+	if got := reserveFor(JSONOpt{}, w); got.MaxChars != 0 {
+		t.Errorf("no cap (0): got %d", got.MaxChars)
 	}
 	if got := reserveFor(JSONOpt{MaxChars: 5}, w); got.MaxChars != 1 {
 		t.Errorf("tiny budget: got %d", got.MaxChars)
@@ -329,7 +329,7 @@ func TestUnusedDescriptionMatchesMaybe(t *testing.T) {
 	t.Fatal("no unused tool")
 }
 
-// structure の depth / files / from+to。地図は build=true で作る。
+// structure の depth / files / from+to。地図は index only=structure で作る。
 func TestStructureOptions(t *testing.T) {
 	cs, _ := connectTree(t, map[string]string{
 		"core/init.c":    "int core_init(void) { return 0; }\nint core_step(void) { return 1; }\n",
@@ -338,14 +338,17 @@ func TestStructureOptions(t *testing.T) {
 	})
 	call(t, cs, "index", map[string]any{"only": "gtags"})
 	before := call(t, cs, "structure", map[string]any{"from": "net", "to": "core", "depth": 1})
-	if !strings.Contains(before, "structure --build") {
+	if !strings.Contains(before, `index {"only":"structure"}`) {
 		t.Errorf("before build:\n%s", before)
+	}
+	if out := call(t, cs, "index", map[string]any{"only": "structure"}); !strings.Contains(out, "structure map built") {
+		t.Errorf("index only=structure:\n%s", out)
 	}
 	cases := []struct {
 		args map[string]any
 		want []string
 	}{
-		{map[string]any{"build": true, "depth": 2}, []string{"folded at depth 2", "net/tcp>core/init.c:3"}},
+		{map[string]any{"depth": 2}, []string{"folded at depth 2", "net/tcp>core/init.c:3"}},
 		{map[string]any{"focus": "net", "files": true}, []string{"file by file", "net/tcp/send.c>core:2"}},
 		{map[string]any{"from": "net", "to": "core", "depth": 1}, []string{"edge net>core (depth 1): 2 symbol(s)", "core_init  core/init.c  used by net/tcp/send.c", "def"}},
 		{map[string]any{"from": "net", "to": "core", "depth": 1, "top": 1}, []string{"1 more symbol(s) not shown"}},

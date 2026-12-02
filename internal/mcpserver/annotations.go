@@ -6,19 +6,22 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// writingTools は索引の外にファイルを書くツール。index は GTAGS/tags を、
-// structure は build のときに参照マップの保存を書く。どちらも同じ入力なら同じ
-// ものを書き直すだけで、ソースには触れない（破壊的ではなく、冪等）。
-// ここに無いツールはすべて読むだけ。
-var writingTools = map[string]bool{"index": true, "structure": true}
+// writingTools はファイルを書くツール。index は GTAGS/tags と参照マップの保存を書く。
+// 同じ入力なら同じものを書き直すだけで、ソースには触れない（破壊的ではなく、冪等）。
+// ここに無いツールはすべて読むだけ（structure は作られた地図を読むだけ）。
+var writingTools = map[string]bool{"index": true}
 
 // toolAnnotations はツールの性質の印。クライアントはこれを見て、読むだけの
 // ツールを確認なしで通したり並べて呼んだりする。どのツールもツリーの外
 // （ネットワークなど）には出ない。
 func toolAnnotations(name string) *mcp.ToolAnnotations {
 	f := false
+	if !writingTools[name] {
+		// destructiveHint と idempotentHint は書くツールにだけ意味がある（MCP の決まり）。
+		// 一覧は毎回の会話に載るので、意味の無い印は付けない
+		return &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &f}
+	}
 	return &mcp.ToolAnnotations{
-		ReadOnlyHint:    !writingTools[name],
 		DestructiveHint: &f,
 		IdempotentHint:  true,
 		OpenWorldHint:   &f,

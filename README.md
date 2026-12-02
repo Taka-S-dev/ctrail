@@ -201,15 +201,23 @@ or in any client's MCP settings:
 ```
 
 The server finds the root from the folder it starts in (or `--root`). Its tools have the
-command names, except that `impact --diff` is `impact_diff`. Every tool is marked read-only,
-non-destructive and idempotent (MCP tool annotations), except `index` and `structure`, which
-write index files (`structure` only with `build`), so a client can let the query tools run without asking. Text answers are cut at 24,000
-characters, keeping the hint lines (`max_chars` changes it: at least 300, and the index
-warning counts toward it). `json: true` returns compact JSON under the same limit (list items
-dropped from the end and counted in `output_cut`), and a `format` graph keeps the edges
-nearest the root. `context` with `words` splits the limit between the functions, so each keeps
-its signature, top calls and callers. A search that could not run
-comes back as a tool error, not as an empty answer.
+command names, except that `impact --diff` is `impact_diff` (it takes the patch text as
+`diff` or a patch file under the root as `diff_file`, and the build profile options) and
+that the structure map is built with `index` `only: "structure"` (`structure --build` in the
+CLI). Every tool is marked read-only (MCP tool annotations) except `index`, which writes the
+index files without touching the sources, so a client can let the query tools run without
+asking. The input schemas list the allowed values and ranges, so a wrong value (a `depth`
+past its maximum, an unknown `kind`) is refused with the valid arguments instead of being
+rounded or answered empty. Hints and errors name the tools' arguments (`dir`,
+`index {"update":true}`) rather than CLI flags. Text answers are cut at 24,000 characters,
+keeping the hint lines (`max_chars` changes it: 0 for no limit as in the CLI, else at least
+300, and the index warning counts toward it). `json: true` returns compact JSON under the
+same limit (list items dropped from the end and counted in `output_cut`), and a `format`
+graph keeps the edges nearest the root. `context` with `words` splits the limit between the
+functions, so each keeps its signature, top calls and callers. `search` returns 100 hits
+unless `limit` says otherwise (0 for all). A call that carries a `progressToken` gets a
+progress notification every 2 seconds while it runs. A search that could not run comes back
+as a tool error, not as an empty answer.
 
 ## What it can and cannot see
 

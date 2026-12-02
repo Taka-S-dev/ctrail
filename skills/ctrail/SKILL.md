@@ -8,7 +8,9 @@ description: Investigate a C/C++ codebase with the ctrail CLI (or its MCP tools)
 `ctrail` answers questions about a C/C++ tree from its gtags and ctags indexes, with
 ripgrep as the fallback. Every answer is a `file:line` relative to the root; pass paths back
 exactly as printed. The same questions are MCP tools when it runs as `ctrail mcp`, with
-the command names (`impact --diff` is the `impact_diff` tool).
+the command names (`impact --diff` is the `impact_diff` tool, which takes `diff_file`, a
+patch file under the root, so the patch need not be pasted; `structure --build` is
+`index` with `only: "structure"`). MCP hints and errors name the tools' arguments.
 
 ## Start here
 
@@ -101,12 +103,12 @@ instead of guessing: `--config .config`, `--config include/generated/autoconf.h`
 `NAME@FILE` picks one of several same-named functions (static ones in different files) in
 `callers`, `callees`, `impact`, `path`, `body`, `def` and `context`. Add `--json` to any
 command for the full data; `--max-chars N` cuts a long answer (0 for no limit, else at
-least 300; the MCP tools cut at 24,000 characters, keeping the hint lines). Through a pipe the
-CLI cuts text at 24,000 characters unless `--max-chars` or `CTRAIL_MAX_CHARS` says otherwise
-(0 = everything). A cut answer ends with the left-out rows counted per directory: pass one of
-them to `--dir` next instead of asking for everything. `callers NAME --group dir` (or `file`,
-`func`) counts the callers when there are many; `--format loc` prints `FILE:LINE:COL: text`
-rows.
+least 300; the MCP tools cut at 24,000 characters by default, keeping the hint lines, and
+take the same 0 for no limit). Through a pipe the CLI cuts text at 24,000 characters unless
+`--max-chars` or `CTRAIL_MAX_CHARS` says otherwise (0 = everything). A cut answer ends with
+the left-out rows counted per directory: pass one of them to `--dir` next instead of asking
+for everything. `callers NAME --group dir` (or `file`, `func`) counts the callers when there
+are many; `--format loc` prints `FILE:LINE:COL: text` rows.
 
 ## C++ qualified names
 
@@ -121,7 +123,7 @@ and destructors.
 ## The structure map
 
 `structure` folds the gtags index into "which part of the tree uses which" (`from>to:count`).
-The first call needs `structure --build` (seconds on a mid-size tree, about a minute on a
+The first call needs `structure --build` (MCP: `index` with `only: "structure"`; seconds on a mid-size tree, about a minute on a
 kernel-size one; ask the user before building on a large tree); later calls answer at once.
 
 Use it for:

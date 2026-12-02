@@ -79,6 +79,18 @@ func TestJSONCarriesStaleWarning(t *testing.T) {
 	if v.Word != "x" || len(v.Warnings) != 1 || !strings.Contains(v.Warnings[0], "older") {
 		t.Errorf("want the warning in the JSON body, got %q", ts[0])
 	}
+	// 本体に入れたら別の段落は足さない（つないで読むと JSON でなくなる）
+	if len(ts) != 1 {
+		t.Errorf("want the warning only in the JSON body, got %d paragraphs: %q", len(ts), ts)
+	}
+	// 配列の答えには "warnings" を入れられないので、別の段落で添える
+	r, _, err = outIndexed(e, JSONOpt{JSON: true}, []string{"x"}, func() string { return "answer" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts := texts(r); len(ts) != 2 || ts[1] != e.StaleWarning() {
+		t.Errorf("array answer: want the warning in its own paragraph, got %q", ts)
+	}
 }
 
 // max_chars は注意の段落も合わせた全部の文字数。小さすぎる値は断る
