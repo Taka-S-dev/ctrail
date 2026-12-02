@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -145,6 +146,14 @@ const (
 
 // macroCallersBelow より直接の呼び出し元が少ないときだけ、ラッパーマクロ越しの呼び出しを探す。
 const macroCallersBelow = 50
+
+// returnsTable は text が表 table（のアドレス）をそのまま返す行か（`return &t;`、
+// `PG_RETURN_POINTER(&t);` のような返すマクロ）。`return register(&t);` は返す値が別。
+func returnsTable(text, table string) bool {
+	t := regexp.QuoteMeta(table)
+	re := `^\s*(?:return\s*(?:\(\s*)?&?\s*` + t + `\s*(?:\)\s*)?;|[A-Z][A-Z0-9_]*RETURN[A-Z0-9_]*\s*\(\s*&?\s*` + t + `\s*\))`
+	return regexp.MustCompile(re).MatchString(strings.TrimSpace(text))
+}
 
 // callerSites は1段ぶんの呼び出し元。
 func (e *Engine) callerSites(ctx context.Context, word, dir, glob string) ([]search.CallSite, string, bool, error) {
@@ -494,6 +503,16 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 			if n.Func != "" && !n.Table && !n.Grammar {
 				n.WrittenBy = e.writtenBy(ctx, n.Func, n.File, n.Line)
 			}
+			// 表を返すだけの関数（`return &heapam_methods;`）は、関数の入っているメンバーを
+			// 自分で呼んでいなければ呼び出しの道ではない。上へは辿らない（辿ると、表を返す関数の
+			// 呼び出し元が、比べるだけの所まで呼び出し元のように並ぶ）。登録の関数に渡す所は、
+			// 誰が登録するかを見せるので辿る
+			tableUse := false
+			if m, ok := tableMember[callee]; ok && n.Indirect && !n.Table && n.Func != "" &&
+				n.Through == "" && n.Define == "" && n.Teardown == "" && !n.Grammar &&
+				returnsTable(n.Text, callee) {
+				tableUse = !callsMember(e.Abs(n.File), n.CallLine, m)
+			}
 			switch {
 			case n.Define != "":
 				n.Stop = "define"
@@ -505,6 +524,8 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 				n.Stop = "teardown"
 			case n.WrittenBy != "":
 				n.Stop = "macro_written"
+			case tableUse:
+				n.Stop = "table_use"
 			case level >= depth:
 				if depth > 1 {
 					n.Stop = "depth"

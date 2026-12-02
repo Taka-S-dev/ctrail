@@ -664,6 +664,8 @@ func Callers(r engine.CallersResult) string {
 				stop += "  [seen above]"
 			case "no_callers":
 				stop += "  [no callers: entry?]"
+			case "table_use":
+				stop += "  [uses the table, not a call path: not walked]"
 			case "unused_table":
 				stop += "  [table not used by name; check copies of it by hand]"
 			case "fanout":
