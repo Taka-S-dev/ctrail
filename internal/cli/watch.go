@@ -144,6 +144,16 @@ func isTerminal(w io.Writer) bool {
 	return !isNullDevice(f, fi)
 }
 
+// isPipe は w がパイプか（端末・ファイル・捨て先ではない）。シェルから呼ぶエージェントの出力先。
+func isPipe(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeNamedPipe != 0
+}
+
 // holdOpen は失敗を読めるよう、Enter が押されるか入力が閉じるまで待つ。
 func holdOpen(w io.Writer) {
 	fmt.Fprintln(w, "press Enter to close this window")

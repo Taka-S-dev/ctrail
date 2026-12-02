@@ -2,9 +2,7 @@
 package cli
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Taka-S-dev/ctrail/internal/engine"
 	"github.com/Taka-S-dev/ctrail/internal/render"
@@ -40,8 +39,12 @@ type call struct {
 	root     *string
 	asJSON   *bool
 	maxChars *int
-	out      io.Writer
-	eng      *engine.Engine
+	// maxSet は上限を利用者が決めたこと（--max-chars か CTRAIL_MAX_CHARS。0 も含む）。
+	// implicitMax は、決めていないので、出力先がパイプのときの既定の上限を使っていること
+	maxSet      bool
+	implicitMax bool
+	out         io.Writer
+	eng         *engine.Engine
 	// warned は索引が古いことの注意を、もう答えの中に書いたこと
 	warned bool
 }
@@ -69,26 +72,97 @@ func (c *call) engine() (*engine.Engine, error) {
 // emit は結果を JSON か文章で出す。
 func (c *call) emit(v any, text func() string) error {
 	if *c.asJSON {
-		var b bytes.Buffer
-		enc := json.NewEncoder(&b)
-		enc.SetIndent("", "  ")
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(v); err != nil {
+		// JSON は読むプログラムのためのものなので、上限を利用者が決めたときだけ切る
+		// （パイプの既定の上限では切らない）。切ったら答えの "output_cut" と stderr で言う
+		max := 0
+		if !c.implicitMax {
+			max = *c.maxChars
+		}
+		w := c.indexWarning(v)
+		if w != "" && max > 0 {
+			max -= utf8.RuneCountInString(w) + 20
+		}
+		out, note, err := render.FitJSON(v, max, true)
+		if err != nil {
 			return err
 		}
 		// 注意は JSON の本体にも "warnings" で入れる（オブジェクトのときだけ。配列の答えは
 		// 形を変えない）。stderr にも今までどおり出す
-		out := b.Bytes()
-		if w := c.indexWarning(v); w != "" {
+		if w != "" {
 			out, _ = render.AddJSONWarnings(out, []string{w})
 		}
-		_, err := c.out.Write(out)
+		if note != "" {
+			fmt.Fprintln(c.fs.Output(), "ctrail: "+note)
+		}
+		_, err = c.out.Write(out)
 		return err
 	}
 	w := c.indexWarning(v)
 	c.warned = c.warned || w != ""
-	_, err := io.WriteString(c.out, fitWithWarning(text(), w, *c.maxChars))
+	t := text()
+	out := fitWithWarning(t, w, *c.maxChars, c.cutAdvice())
+	if c.implicitMax && utf8.RuneCountInString(out) < utf8.RuneCountInString(t) {
+		c.noteImplicitCut()
+	}
+	_, err := io.WriteString(c.out, out)
 	return err
+}
+
+// clampNote は、利用者が渡した --NAME の値が上限を超えていて、コマンドが used に下げたことを
+// stderr に言う（答えの見出しの数だけでは、黙って変えられたことに気づかない）。
+func (c *call) clampNote(name string, used int) {
+	f := c.fs.Lookup(name)
+	if f == nil {
+		return
+	}
+	given := false
+	c.fs.Visit(func(v *flag.Flag) { given = given || v.Name == name })
+	asked, err := strconv.Atoi(f.Value.String())
+	if !given || err != nil || used <= 0 || asked <= used {
+		return
+	}
+	fmt.Fprintf(c.fs.Output(), "ctrail: --%s %d is over the most this command takes; used %d\n", name, asked, used)
+}
+
+// PipeMaxChars は、出力先がパイプで、上限を決めていないときの文章の答えの上限。エージェントは
+// シェルからパイプで呼び、長い答えは途中で捨てられるか、ファイルに逃がされて読み直される
+// （MCP の既定と同じ値）。端末とファイルへの出力は切らない。JSON とグラフも切らない。
+const PipeMaxChars = 24000
+
+// noteImplicitCut は、パイプの既定の上限で切ったことを stderr に言う（grep などに渡して、
+// 答えの中の知らせの行が落ちても、切られたことが分かるように）。
+func (c *call) noteImplicitCut() {
+	fmt.Fprintf(c.fs.Output(), "ctrail: output cut at %d characters (the default when stdout is a pipe); --max-chars 0 or CTRAIL_MAX_CHARS=0 prints all\n", *c.maxChars)
+}
+
+// cutAdvice は、答えを切ったときに勧める絞り方。このコマンドに本当にあるフラグだけを言う。
+func (c *call) cutAdvice() string {
+	var fl []string
+	for _, f := range []string{"dir", "glob", "file", "filter", "limit", "depth", "top"} {
+		ff := c.fs.Lookup(f)
+		if ff == nil {
+			continue
+		}
+		if f == "depth" && ff.Value.String() == "1" {
+			continue // もう 1 段だけ
+		}
+		fl = append(fl, "--"+f)
+	}
+	if c.fs.Lookup("group") != nil {
+		fl = append(fl, "--group (counts only)")
+	}
+	s := "narrow the question"
+	switch len(fl) {
+	case 0:
+	case 1:
+		s = "narrow with " + fl[0]
+	default:
+		s = "narrow with " + strings.Join(fl[:len(fl)-1], ", ") + " or " + fl[len(fl)-1]
+	}
+	if c.implicitMax {
+		s += "; --max-chars 0 prints all"
+	}
+	return s
 }
 
 // indexWarning は、このコマンドの答えが索引に頼り、索引が古いときの注意（まだ出していなければ）。
@@ -103,11 +177,11 @@ func (c *call) indexWarning(v any) string {
 // fitWithWarning は、索引が古いことの注意 w を答えの終わりの行にしてから max に収める。
 // Fit は終わりの warning: の行を残して本文を切るので、注意も --max-chars の内に数える
 // （後から足すと、上限を超えて出してしまう）。
-func fitWithWarning(t, w string, max int) string {
+func fitWithWarning(t, w string, max int, advice string) string {
 	if w != "" {
 		t = strings.TrimRight(t, "\n") + "\n" + w + "\n"
 	}
-	return render.Fit(t, max)
+	return render.FitAdvice(t, max, advice)
 }
 
 func (c *call) need(n int, usage string) error {
@@ -188,7 +262,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 
 	globalRoot, globalJSON := "", false
-	globalMax, _ := strconv.Atoi(os.Getenv("CTRAIL_MAX_CHARS"))
+	envMax, maxSet := os.LookupEnv("CTRAIL_MAX_CHARS")
+	globalMax, _ := strconv.Atoi(envMax)
 	// コマンド名より前の --root / --json / --max-chars も受け付ける
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		a := args[0]
@@ -207,7 +282,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "--max-chars takes a number, not %q\n", maxArg)
 				return 2
 			}
-			globalMax = n
+			globalMax, maxSet = n, true
 			continue
 		}
 		switch {
@@ -251,10 +326,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	c := &call{name: name, fs: fs, out: stdout}
+	c := &call{name: name, fs: fs, out: stdout, maxSet: maxSet}
 	c.root = fs.String("root", globalRoot, "source tree root (default: nearest folder with GTAGS, tags or .ctrail, else with .git)")
 	c.asJSON = fs.Bool("json", globalJSON, "print JSON instead of text")
-	c.maxChars = fs.Int("max-chars", globalMax, "cut the text answer to this many characters, keeping the hint lines (0 = no limit, else at least 300; default from CTRAIL_MAX_CHARS)")
+	c.maxChars = fs.Int("max-chars", globalMax, "cut the answer to this many characters, keeping the hint lines (0 = no limit, else at least 300; default from CTRAIL_MAX_CHARS, else 24000 for a text answer when stdout is a pipe)")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "usage: ctrail %s %s\n  %s\n\nflags:\n", cmd.name, cmd.args, cmd.summary)
 		fs.PrintDefaults()
@@ -343,6 +418,14 @@ func (c *call) parse() error {
 		if err := render.CheckMaxChars(*c.maxChars); err != nil {
 			fmt.Fprintln(c.fs.Output(), err)
 			return flagError{err}
+		}
+		c.fs.Visit(func(f *flag.Flag) {
+			if f.Name == "max-chars" {
+				c.maxSet = true
+			}
+		})
+		if !c.maxSet && *c.maxChars == 0 && isPipe(c.out) {
+			*c.maxChars, c.implicitMax = PipeMaxChars, true
 		}
 	}
 	return nil

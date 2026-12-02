@@ -132,14 +132,14 @@ func TestBodyRangeIsUsageError(t *testing.T) {
 func TestFitWithWarningCountsTheWarning(t *testing.T) {
 	text := strings.Repeat("row of the answer\n", 40)
 	w := "warning: the gtags index is older than some sources"
-	got := fitWithWarning(text, w, 300)
+	got := fitWithWarning(text, w, 300, "")
 	if n := len([]rune(got)); n > 300 {
 		t.Errorf("got %d characters, want <= 300:\n%s", n, got)
 	}
 	if !strings.Contains(got, w) {
 		t.Errorf("the warning was cut:\n%s", got)
 	}
-	if got := fitWithWarning("short\n", w, 0); got != "short\n"+w+"\n" {
+	if got := fitWithWarning("short\n", w, 0, ""); got != "short\n"+w+"\n" {
 		t.Errorf("no limit: %q", got)
 	}
 }
