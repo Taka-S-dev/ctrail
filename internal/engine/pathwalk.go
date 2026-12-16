@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ type pathState struct {
 	stores  map[string][]memberStore     // メンバー → 名前で関数を入れている所
 	posTab  map[string][]posTarget       // 型|メンバー → 位置で並べた表で入っている関数
 	objects map[string][]string          // 表の名前|メンバー → その表に入っている関数（無ければ nil）
+	ptrs    map[string][]string          // 関数ポインタの変数・配列・ローカルのコピー → 入っている関数
 	macros  map[string]pathMacroInfo     // マクロ → 本体で呼んでいる関数など
 	callers map[string][]search.CallSite // 型|メンバー|表 → そのメンバーを通して呼んでいる所
 	raw     map[string][]search.CallSite // メンバー → そこへ書き込んでいる行（先に並列で引いたもの）
@@ -69,6 +71,7 @@ func newPathState() *pathState {
 		stores:      map[string][]memberStore{},
 		posTab:      map[string][]posTarget{},
 		objects:     map[string][]string{},
+		ptrs:        map[string][]string{},
 		macros:      map[string]pathMacroInfo{},
 		stops:       map[string]*PathStop{},
 		seenStop:    map[string]bool{},
@@ -276,6 +279,13 @@ func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet
 				continue
 			}
 			targets, _ := e.pointerTargets(ctx, sc, h.Name)
+			for _, t := range e.pathPointers(ps, "local|"+abs+":"+strconv.Itoa(sc.start)+"|"+h.Name, truncated, func() []string {
+				return e.copiedTargets(ctx, abs, sc, h.Name)
+			}) {
+				if !slices.Contains(targets, t) {
+					targets = append(targets, t)
+				}
+			}
 			if len(targets) == 0 {
 				ps.addBound(Boundary{Func: name, File: def.File, Line: h.CallLine, Member: h.Name, Text: text, Local: true})
 			}
@@ -305,6 +315,39 @@ func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet
 			if h.Name == goal {
 				// 行き先がマクロやツリーの外の関数でも、そこへの段は経路になる
 				toGoal = append(toGoal, pathEdge{peer: h.Name, file: def.File, callLine: h.CallLine, text: text})
+				continue
+			}
+			// 関数の外の関数ポインタの変数か、その配列
+			if e.isPtrVar(ctx, h.Name) {
+				if !withPtr {
+					continue
+				}
+				own := e.staticVarFile(ctx, h.Name, abs)
+				fns := e.pathPointers(ps, "var|"+own+"|"+h.Name, truncated, func() []string {
+					ts, _, err := e.ptrVarTargets(ctx, h.Name, e.Root, abs, false)
+					if err != nil {
+						return nil
+					}
+					var out []string
+					for _, t := range ts {
+						if len(e.linkageOf(ctx, t.Func).defs) > 0 {
+							out = append(out, t.Func)
+						}
+					}
+					return out
+				})
+				if len(fns) == 0 {
+					ps.addBound(Boundary{Func: name, File: def.File, Line: h.CallLine, Member: h.Name, Text: text})
+				}
+				for _, fn := range fns {
+					ed := pathEdge{peer: fn, file: def.File, callLine: h.CallLine, text: text, via: h.Name,
+						peerFile: e.reaches(ctx, e.linkageOf(ctx, fn), def.File)}
+					if fn == goal {
+						toGoal = append(toGoal, ed)
+					} else {
+						viaPtr = append(viaPtr, ed)
+					}
+				}
 				continue
 			}
 			// 関数の定義が無い名前は前線に入れない。マクロなら本体で呼んでいる関数へつなぐ
@@ -347,6 +390,21 @@ func (e *Engine) pathExpandDown(ctx context.Context, ps *pathState, pm *pathMeet
 		}
 	}
 	return append(append(append(toGoal, direct...), viaPtr...), over...)
+}
+
+// pathPointers は key の行き先を控えから返す。無ければ find で引く（回数の枠を 1 つ使う）。
+func (e *Engine) pathPointers(ps *pathState, key string, truncated *bool, find func() []string) []string {
+	if fns, ok := ps.ptrs[key]; ok {
+		return fns
+	}
+	if ps.lookups <= 0 {
+		*truncated = true
+		return nil
+	}
+	ps.lookups--
+	fns := find()
+	ps.ptrs[key] = fns
+	return fns
 }
 
 // viaCallback は、ツリーの外の関数に渡した関数への段の印（pathEdge.via、Step.Via の頭）。
@@ -492,7 +550,7 @@ func (e *Engine) pathPointerEdges(ctx context.Context, ps *pathState, pm *pathMe
 		}
 		ps.lookups--
 	}
-	fns, typed := e.pathMemberTargets(ctx, ps, owner, h.Name)
+	fns, typed := e.pathMemberTargets(ctx, ps, owner, h.Name, h.Subscript)
 	// 行き先が数十あると（postgres の ExecProcNode）上限で切れる。経路の行き先が
 	// その中にあれば先に置く
 	sort.SliceStable(fns, func(i, j int) bool { return fns[i] == goal && fns[j] != goal })
@@ -525,7 +583,7 @@ func (e *Engine) pathStores(ctx context.Context, ps *pathState, member string) [
 	if err == nil {
 		reAssigned := regexp.MustCompile(`(?:\.|->)\s*` + regexp.QuoteMeta(member) +
 			`\s*=\s*(?:\([^()]*\)\s*)?&?\s*([A-Za-z_]\w*)\s*(?:[,;}]|$)`)
-		reOwnerExpr := regexp.MustCompile(`([A-Za-z_][\w]*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*)\s*(?:->|\.)\s*` + regexp.QuoteMeta(member) + `\s*=`)
+		reOwnerExpr := regexp.MustCompile(`([A-Za-z_]\w*` + subsPat + `(?:\s*(?:->|\.)\s*[A-Za-z_]\w*` + subsPat + `)*)\s*(?:->|\.)\s*` + regexp.QuoteMeta(member) + `\s*=`)
 		declOwner := map[string]string{}
 		for _, s := range sites {
 			m := reAssigned.FindStringSubmatch(s.Text)
@@ -607,7 +665,7 @@ func (e *Engine) prefetchStores(ctx context.Context, ps *pathState, batch []stri
 // pathMemberTargets は型 owner（空なら分からない）のメンバー member に入っている関数を返す。
 // 型が分かれば、その型として入れている所と、その型の位置で並べた表。型が合う所が無ければ
 // 型を辿れなかった所も入れる。typed は、呼ぶ側と入れる側の両方で型が分かって合わせたこと。
-func (e *Engine) pathMemberTargets(ctx context.Context, ps *pathState, owner, member string) (fns []string, typed bool) {
+func (e *Engine) pathMemberTargets(ctx context.Context, ps *pathState, owner, member string, array bool) (fns []string, typed bool) {
 	var matched, unknown []string
 	seen := map[string]bool{}
 	add := func(list *[]string, fn string) {
@@ -633,6 +691,32 @@ func (e *Engine) pathMemberTargets(ctx context.Context, ps *pathState, owner, me
 		}
 		for _, pt := range pos {
 			add(&matched, pt.fn)
+		}
+	}
+	// 配列のメンバーの要素（`p->tbl[i](x)`）
+	if array {
+		key := owner + "|" + member + "[]"
+		fns, ok := ps.ptrs[key]
+		if !ok {
+			stores, _, err := e.arrayStores(ctx, member, e.Root, true)
+			if err == nil {
+				declOwner := map[string]string{}
+				for _, st := range stores {
+					if !st.site.Table && st.site.Func != "" && isParamOf(st.site, st.fn) {
+						continue
+					}
+					o := e.arrayOwner(st.site, member, declOwner)
+					if owner != "" && o == owner {
+						fns = append(fns, st.fn)
+					} else if owner == "" || o == "" {
+						add(&unknown, st.fn)
+					}
+				}
+			}
+			ps.ptrs[key] = fns
+		}
+		for _, fn := range fns {
+			add(&matched, fn)
 		}
 	}
 	if len(matched) == 0 {
@@ -860,7 +944,7 @@ func (e *Engine) siteStores(ctx context.Context, s search.CallSite, fn string) [
 	}
 	reStore := regexp.MustCompile(`(?:->|\.)\s*([A-Za-z_]\w*)\s*=\s*(?:\([^()]*\)\s*)?&?\s*` + regexp.QuoteMeta(fn) + `\b`)
 	if m := reStore.FindStringSubmatch(s.Text); m != nil {
-		reOwner := regexp.MustCompile(`([A-Za-z_][\w]*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*)\s*(?:->|\.)\s*` + regexp.QuoteMeta(m[1]) + `\s*=`)
+		reOwner := regexp.MustCompile(`([A-Za-z_]\w*` + subsPat + `(?:\s*(?:->|\.)\s*[A-Za-z_]\w*` + subsPat + `)*)\s*(?:->|\.)\s*` + regexp.QuoteMeta(m[1]) + `\s*=`)
 		owner := e.siteOwner(s, m[1], reOwner, map[string]string{})
 		if owner == "" {
 			// 表の型をマクロで書いた（DEFINE_SCHED_CLASS）。メンバーの名前を持つ struct が 1 つならそれ

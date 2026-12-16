@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -279,6 +280,19 @@ func (e *Engine) callerSitesOf(ctx context.Context, name, defFile, dir, glob str
 	}
 	sites = dropNameCollisions(dropShadowed(sites, name), name)
 	sites, dropped := e.visibleSites(ctx, name, defFile, sites)
+	// static の表や変数は、同じ名前が別のファイルにあっても、使えるのは自分のファイルの中だけ
+	if defFile != "" && e.isPtrVar(ctx, name) {
+		if own := e.staticVarFile(ctx, name, e.Abs(defFile)); own != "" {
+			kept := sites[:0:0]
+			for _, s := range sites {
+				if exactFile(s.File, own) {
+					kept = append(kept, s)
+				}
+			}
+			dropped += len(sites) - len(kept)
+			sites = kept
+		}
+	}
 	return e.dropCompiledOut(ctx, sites), engine, truncated, dropped, nil
 }
 
@@ -548,6 +562,12 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 			// 名前の取れない表（`DEFINE_SCHED_CLASS(fair) = {` のようにマクロで宣言）でも、
 			// `.m = f` のメンバーの名前を持つ struct がツリーに 1 つだけなら型はそれに決まる
 			// メンバーの名前が 1 つに決まらなくても、宣言のマクロを展開すれば型と表の名前が分かる
+			if n.Func == "" && !n.Table {
+				// `static int (*tbl[2])(int) = { f, g };` は、走査器が表の名前を読めない
+				if name := ptrArrayDecl(e.Abs(n.File), n.CallLine); name != "" && e.isPtrVar(ctx, name) {
+					n.Func, n.Table = name, true
+				}
+			}
 			tableName := n.Func
 			if n.Func == "" && !n.Table {
 				if slot, ok := e.uniqueMemberSlot(n.Text, callee); ok {
@@ -591,6 +611,31 @@ func (e *Engine) callersWith(ctx context.Context, o CallersOptions) (CallersResu
 						through = append(through, CallerNode{
 							Func: s.Func, File: e.Rel(s.File), Line: s.Line, CallLine: s.CallLine,
 							Indirect: true, Through: "." + slot.Member, Text: s.Text,
+						})
+					}
+					if level < depth {
+						if err := grow(through, n.Func, level+1); err != nil {
+							return err
+						}
+					}
+					n.Callers = append(n.Callers, through...)
+				} else if n.Func != "" && e.isPtrVar(ctx, n.Func) {
+					// 関数ポインタの配列（`PARSE_FN tbl[] = { f, g };`）。要素を呼んでいる所
+					own := e.staticVarFile(ctx, n.Func, e.Abs(n.File))
+					ck := "[]@" + n.Func
+					got, seen := memberCache[ck]
+					if !seen {
+						got.sites, _ = e.ptrVarCallSites(ctx, n.Func, "", "")
+						memberCache[ck] = got
+					}
+					var through []CallerNode
+					for _, s := range e.dropCompiledOut(ctx, got.sites) {
+						if own != "" && !exactFile(s.File, own) {
+							continue
+						}
+						through = append(through, CallerNode{
+							Func: s.Func, File: e.Rel(s.File), Line: s.Line, CallLine: s.CallLine,
+							Indirect: true, Through: n.Func + "[]", Text: s.Text,
 						})
 					}
 					if level < depth {
@@ -1118,6 +1163,11 @@ func (e *Engine) calleeLevel(ctx context.Context, absFile string, line, endLine 
 		}
 		targets, param := e.pointerTargets(ctx, sc, c.Name)
 		from := pointerSources(sc, c.Name)
+		for _, t := range e.copiedTargets(ctx, absFile, sc, c.Name) {
+			if !slices.Contains(targets, t) {
+				targets = append(targets, t)
+			}
+		}
 		// 同じローカル変数を何度も呼ぶ（`cb(s, START)` と `cb(s, EXIT)`）。走査器は名前ごとに
 		// 最初の行だけを返すので、呼んでいる行を全部並べる
 		calls := localCallLines(sc, lo, hi, c.Name)
@@ -1220,7 +1270,7 @@ func (e *Engine) resolveIndirect(ctx context.Context, absFile string, ics []Indi
 func (e *Engine) indirectTargetNames(ctx context.Context, rel string, ic *IndirectCall) ([]string, error) {
 	var names []string
 	if ic.Pointer {
-		ts, _, err := e.ptrVarTargets(ctx, ic.Name, e.Root, false)
+		ts, _, err := e.ptrVarTargets(ctx, ic.Name, e.Root, e.Abs(rel), false)
 		if err != nil {
 			return nil, err
 		}

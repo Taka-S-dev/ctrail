@@ -8,8 +8,10 @@ below. SKILL.md has the short rules; these are the details per topic and per com
 - **Calls through function pointers** are followed where the functions are put into a member
   or a pointer variable by name or by position in a table of a known type (including a table
   filled by `#include`-ing a list header under a local `#define`), and through local
-  pointers. A pointer copied from another variable, or a table built at run time, is not
-  seen. "No callers" still means "no callers seen", not "unused". Above a table, `callers`
+  pointers. Arrays of functions (`tbl[i](x)`, `p->tbl[i](x)`), table rows written as macros and
+  a local copied from a table, a member or a pointer variable are followed too. A call inside a
+  macro body, or a table built at run time, is not seen.
+  "No callers" still means "no callers seen", not "unused". Above a table, `callers`
   and `impact` walk only the functions that call through the member holding the function;
   functions using the table through other members are counted in the hint, not listed.
 - **Closing the pointer caveat.** It is a default, not a verdict; close it when you can:

@@ -358,5 +358,5 @@ var reCallHead = regexp.MustCompile(`^([A-Za-z_]\w*)\s*\(`)
 
 // assignRe は name に値を入れる所（宣言 `(*fp)(...) = f`、`T fp = f`、代入 `fp = f;`）の右辺。
 func assignRe(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[^\w.>])` + regexp.QuoteMeta(name) + `\s*\)?\s*(?:\([^()]*\))?\s*=([^=][^;]*);`)
+	return regexp.MustCompile(`(?:^|[^\w.>])` + regexp.QuoteMeta(name) + subsPat + `\s*\)?\s*(?:\([^()]*\))?\s*=([^=][^;]*);`)
 }

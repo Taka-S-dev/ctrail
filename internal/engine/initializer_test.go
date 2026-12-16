@@ -89,7 +89,8 @@ func TestSplitChain(t *testing.T) {
 		"s->method":         "s method",
 		"file . f_op":       "file f_op",
 		"(*p)->ops":         "p ops",
-		"a[0]->b":           "",
+		"a[0]->b":           "a b",
+		"c->t[i[0]].m":      "c t m",
 		"get()->x":          "",
 		"ctx->cipher->init": "ctx cipher init",
 	} {

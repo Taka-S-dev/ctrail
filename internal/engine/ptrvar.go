@@ -36,7 +36,7 @@ var reDerefCall = regexp.MustCompile(`\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(`)
 // ptrVarCallRe は変数 name を呼んでいる形（`name(`、`(*name)(`）。メンバー（`->name(`）は除く。
 func ptrVarCallRe(name string) *regexp.Regexp {
 	q := regexp.QuoteMeta(name)
-	return regexp.MustCompile(`(?:^|[^\w.>*])` + q + `\s*\(|\(\s*\*\s*` + q + `\s*\)\s*\(`)
+	return regexp.MustCompile(`(?:^|[^\w.>*])` + q + subsPat + `\s*\(|\(\s*\*\s*` + q + subsPat + `\s*\)\s*\(`)
 }
 
 // ptrVarCallSites は関数の外の関数ポインタの変数 name を呼んでいる所を、関数ごとに返す。
@@ -80,18 +80,23 @@ func (e *Engine) ptrVarCallSites(ctx context.Context, name, dir, glob string) ([
 
 // ptrVarTargets は関数の外の関数ポインタの変数 name に入れている関数を、ツリー全体の
 // 代入（`name = f;`、`T name = f;`、`name = &f;`）から集める。別の変数からのコピー
-// （`name = prev_hook;`）は関数ではないので入れない。
-func (e *Engine) ptrVarTargets(ctx context.Context, name, scope string, defs bool) ([]Target, bool, error) {
+// （`name = prev_hook;`）は関数ではないので入れない。from は呼ぶ側のファイル（空なら見ない）で、
+// そこに同じ名前の static があれば、そのファイルの中だけを見る。
+func (e *Engine) ptrVarTargets(ctx context.Context, name, scope, from string, defs bool) ([]Target, bool, error) {
 	sites, _, truncated, err := search.FindRefSites(ctx, search.RefQuery{
 		Word: name, Root: e.Root, Scope: scope, AssignOnly: true, Limit: targetsSiteLimit,
 	})
 	if err != nil {
 		return nil, false, err
 	}
+	own := e.staticVarFile(ctx, name, from)
 	re := regexp.MustCompile(`(?:^|[^\w.>])` + regexp.QuoteMeta(name) + `\s*=\s*(?:\([^()]*\)\s*)?&?\s*([A-Za-z_]\w*)\s*(?:[,;)]|$)`)
 	byName := map[string]*Target{}
 	var order []string
 	for _, s := range sites {
+		if own != "" && !exactFile(s.File, own) {
+			continue
+		}
 		m := re.FindStringSubmatch(s.Text)
 		if m == nil {
 			continue
@@ -116,6 +121,34 @@ func (e *Engine) ptrVarTargets(ctx context.Context, name, scope string, defs boo
 		t.Places++
 		if len(t.At) < 3 {
 			t.At = append(t.At, SetAt{File: e.Rel(s.File), Line: s.CallLine})
+		}
+	}
+	// 配列なら、中身は初期化子の並びと要素への代入
+	stores, cut, err := e.arrayStores(ctx, name, scope, false)
+	if err != nil {
+		return nil, false, err
+	}
+	truncated = truncated || cut
+	for _, st := range stores {
+		if own != "" && !exactFile(st.site.File, own) {
+			continue
+		}
+		param := !st.site.Table && st.site.Func != "" && isParamOf(st.site, st.fn)
+		if !param && e.isPtrVar(ctx, st.fn) {
+			continue
+		}
+		t := byName[st.fn]
+		if t == nil {
+			t = &Target{Func: st.fn}
+			byName[st.fn] = t
+			order = append(order, st.fn)
+		}
+		if param && t.ParamOf == "" {
+			t.ParamOf = st.site.Func
+		}
+		t.Places++
+		if len(t.At) < 3 {
+			t.At = append(t.At, SetAt{File: st.at.File, Line: st.at.Line})
 		}
 	}
 	out := make([]Target, 0, len(order))
@@ -146,6 +179,13 @@ func (e *Engine) ptrVarCallAt(ctx context.Context, absFile string, line int, wan
 	for _, m := range reDerefCall.FindAllStringSubmatch(l, -1) {
 		names = append(names, m[1])
 	}
+	if hits, _, err := search.FindCalleesInRange(absFile, line, line, ""); err == nil {
+		for _, h := range hits {
+			if h.Subscript && !h.Indirect {
+				names = append(names, h.Name)
+			}
+		}
+	}
 	for _, loc := range reCallName.FindAllStringSubmatchIndex(l, -1) {
 		if loc[2] > 0 && strings.ContainsAny(l[loc[2]-1:loc[2]], ".>") {
 			continue // メンバー（`p->hook(`）は表の側で答える
@@ -171,7 +211,11 @@ func (e *Engine) ptrVarTargetsResult(ctx context.Context, name string, o Targets
 	if err != nil {
 		return res, err
 	}
-	ts, truncated, err := e.ptrVarTargets(ctx, name, scope, !o.noDefs)
+	from := ""
+	if call != nil {
+		from = e.Abs(call.File)
+	}
+	ts, truncated, err := e.ptrVarTargets(ctx, name, scope, from, !o.noDefs)
 	if err != nil {
 		return res, err
 	}

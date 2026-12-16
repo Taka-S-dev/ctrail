@@ -62,25 +62,70 @@ func (e *Engine) expandDeclMacro(name, args string) (string, bool) {
 		if !ok || d.Name != name {
 			continue
 		}
-		vals := strings.Split(args, ",")
+		vals := splitMacroArgs(args)
 		if len(vals) != len(d.Params) {
 			continue
 		}
-		body := d.Body
-		for i, p := range d.Params {
-			re := regexp.MustCompile(`#?\b` + regexp.QuoteMeta(p) + `\b`)
-			v := strings.TrimSpace(vals[i])
-			body = re.ReplaceAllStringFunc(body, func(s string) string {
-				if strings.HasPrefix(s, "#") {
-					return `"` + v + `"` // #name は文字列にする
-				}
-				return v
-			})
+		body, ok := substMacroArgs(d.Body, d.Params, vals)
+		if !ok {
+			return "", false
 		}
 		body = regexp.MustCompile(`\s*##\s*`).ReplaceAllString(body, "")
 		return strings.TrimSpace(body), true
 	}
 	return "", false
+}
+
+var reMacroWord = regexp.MustCompile(`#?\b[A-Za-z_]\w*\b`)
+
+// substMacroArgs は本体の引数を vals に置き換える。全部の引数を 1 回の走査で置き換えるので、
+// 入れた値の中にある別の引数の名前は置き換えない（1 つずつ置き換えると、そのたびに膨らむ）。
+// macroRowBytes を超えたら false。
+func substMacroArgs(body string, params, vals []string) (string, bool) {
+	val := map[string]string{}
+	for i, p := range params {
+		val[p] = strings.TrimSpace(vals[i])
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range reMacroWord.FindAllStringIndex(body, -1) {
+		w := body[m[0]:m[1]]
+		v, ok := val[strings.TrimPrefix(w, "#")]
+		if !ok {
+			continue
+		}
+		if b.Len()+m[0]-last+len(v)+2 > macroRowBytes {
+			return "", false
+		}
+		b.WriteString(body[last:m[0]])
+		if strings.HasPrefix(w, "#") && (m[0] == 0 || body[m[0]-1] != '#') {
+			b.WriteString(`"` + v + `"`) // #name は文字列にする
+		} else {
+			if strings.HasPrefix(w, "#") {
+				b.WriteByte('#') // `x##name` の 2 つ目の #
+			}
+			b.WriteString(v)
+		}
+		last = m[1]
+	}
+	if b.Len()+len(body)-last > macroRowBytes {
+		return "", false
+	}
+	b.WriteString(body[last:])
+	return b.String(), true
+}
+
+// splitMacroArgs はマクロの引数を、括弧と文字列の外のカンマで分ける。
+func splitMacroArgs(args string) []string {
+	toks := make([]initTok, len(args))
+	for i := 0; i < len(args); i++ {
+		toks[i].ch = args[i]
+	}
+	var out []string
+	for _, el := range splitElems(toks) {
+		out = append(out, initText(el))
+	}
+	return out
 }
 
 // declAbove は callLine 行を含むファイルスコープの宣言（表の初期化子）が始まる行を返す。
@@ -127,6 +172,7 @@ func siteTableLine(s search.CallSite) int {
 // 名前の付いた表（`idle_sched_class.pick_task(rq)`）なら、その名前を返す。その呼び出しは
 // その表の中身しか呼ばない。受け手が関数の引数やローカル変数なら空。
 func namedReceiver(absFile string, line int, recv, member string) string {
+	recv = strings.TrimSpace(reSubscript.ReplaceAllString(recv, ""))
 	if !reIdent.MatchString(recv) {
 		return ""
 	}
@@ -135,7 +181,7 @@ func namedReceiver(absFile string, line int, recv, member string) string {
 		return ""
 	}
 	code := search.CodeLines(lines)
-	re := regexp.MustCompile(`(?:^|[^\w.>])` + regexp.QuoteMeta(recv) + `\s*\.\s*` + regexp.QuoteMeta(member) + `\s*\(`)
+	re := regexp.MustCompile(`(?:^|[^\w.>])` + regexp.QuoteMeta(recv) + subsPat + `\s*\.\s*` + regexp.QuoteMeta(member) + subsPat + `\s*\)?\s*\(`)
 	if !re.MatchString(code[line-1]) {
 		return ""
 	}

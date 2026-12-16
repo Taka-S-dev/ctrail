@@ -79,14 +79,23 @@ func (e *Engine) tableSlot(absFile string, declLine, callLine int, fn string) (S
 		return Slot{Struct: e.memberHolder(owner, m[1]), Member: m[1]}, true
 	}
 	order, _ := search.StructMembersInOrder(e.Root, owner, absFile)
-	for _, row := range initializerRows(lines, declLine) {
+	for _, row := range e.tableRows(lines, declLine) {
+		if hasDesignator(row) {
+			for _, el := range row {
+				if m := reDesig.FindStringSubmatch(el.text); m != nil && el.line == callLine {
+					return Slot{Struct: e.memberHolder(owner, m[1]), Member: m[1]}, true
+				}
+			}
+			continue
+		}
 		for i, el := range row {
 			if el.line != callLine || i >= len(order) {
 				continue
 			}
-			t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reCast.ReplaceAllString(el.text, "")), "&"))
-			if t == fn {
-				return Slot{Struct: owner, Member: order[i].Name}, true
+			for _, f := range e.elemFuncs(el) {
+				if f.text == fn {
+					return Slot{Struct: owner, Member: order[i].Name}, true
+				}
 			}
 		}
 	}
@@ -103,7 +112,7 @@ func (e *Engine) memberCallSites(ctx context.Context, slot Slot, table string) (
 	// `(*p->m)(x)` の古い呼び方も拾う。) を挟むのは (* で始まるときだけ（`if (p->m) (void)x;`
 	// は呼び出しではない）
 	q := regexp.QuoteMeta(slot.Member)
-	pat := `(?:->|\.)\s*` + q + `\s*\(|\(\s*\*[^()]*(?:->|\.)\s*` + q + `\s*\)\s*\(`
+	pat := `(?:->|\.)\s*` + q + subsPat + `\s*\(|\(\s*\*[^()]*(?:->|\.)\s*` + q + subsPat + `\s*\)\s*\(`
 	ms, err := search.Search(ctx, search.Options{
 		Pattern: pat, Dir: e.Root, Regex: true, CaseSensitive: true,
 		FileGlob: sourceGlob, ContextLines: -1, MaxPerFile: memberCallLimit,
@@ -111,7 +120,7 @@ func (e *Engine) memberCallSites(ctx context.Context, slot Slot, table string) (
 	if err != nil {
 		return nil, 0
 	}
-	reRecv := regexp.MustCompile(`([A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*|\(\s*\*\s*[A-Za-z_]\w*\s*\))\s*(->|\.)\s*` + regexp.QuoteMeta(slot.Member) + `\s*\)?\s*\(`)
+	reRecv := regexp.MustCompile(`([A-Za-z_]\w*` + subsPat + `(?:\s*(?:->|\.)\s*[A-Za-z_]\w*` + subsPat + `)*|\(\s*\*\s*[A-Za-z_]\w*\s*\))\s*(->|\.)\s*` + regexp.QuoteMeta(slot.Member) + subsPat + `\s*\)?\s*\(`)
 	reCall := regexp.MustCompile(pat)
 	scopes := map[string][]search.FuncRange{}
 	code := map[string][]string{}
@@ -159,7 +168,8 @@ func (e *Engine) memberCallSites(ctx context.Context, slot Slot, table string) (
 			scopes[m.File] = frs
 		}
 		// `x.read(...)` で x が関数の外の変数なら、それは特定の表。この表でなければ届かない
-		if rm[2] == "." && len(chain) == 1 && chain[0] != table {
+		// 配列の要素（`arr[i].read(...)`）には、別の表から写した中身が入ることがあるので外さない
+		if rm[2] == "." && len(chain) == 1 && chain[0] != table && !strings.Contains(rm[1], "[") {
 			local := false
 			for _, fr := range frs {
 				if fr.Start <= m.Line && m.Line <= fr.End {

@@ -395,7 +395,13 @@ var reIdent = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 
 // splitChain は `s->method->ssl_read` を ["s" "method" "ssl_read"] にする。
 // 識別子だけの並びでなければ nil（配列の添字や呼び出しの戻り値は辿れない）。
+var reSubscript = regexp.MustCompile(`\s*\[[^\[\]]*\]`)
+
 func splitChain(expr string) []string {
+	// 配列の要素（`ops[i].read`）の型は、配列の宣言の型で決まる
+	for prev := ""; prev != expr; {
+		prev, expr = expr, reSubscript.ReplaceAllString(expr, "")
+	}
 	expr = strings.TrimSpace(strings.NewReplacer("(*", "", ")", "", "&", "", "*", "").Replace(expr))
 	parts := reChainSep.Split(expr, -1)
 	for _, p := range parts {
@@ -513,6 +519,10 @@ type TargetsOptions struct {
 	File   string
 	Line   int
 	Dir    string
+	// anyTable は、受け手が表の要素（`ops[i].read(...)`）でも、その名前の表だけに絞らない
+	anyTable bool
+	// table は、File と Line を渡さずに受け手の表の名前を言うとき（その表に無ければ型だけで引く）
+	table string
 	// noDefs は行き先の定義を引かない（callees が名前と数だけを出すとき。1 件ごとに索引を引く）
 	noDefs bool
 }
@@ -528,6 +538,8 @@ const targetsSiteLimit = 3000
 // 持ち主の型を読む（callees が indirect として出す呼び出し）。
 func (e *Engine) Targets(ctx context.Context, o TargetsOptions) (TargetsResult, error) {
 	res := TargetsResult{Member: o.Member, Struct: o.Struct, Targets: []Target{}}
+	// subscript は配列のメンバーの要素を呼ぶ行（`p->tbl[i](x)`）、rowOf は受け手が配列の要素
+	subscript, rowOf := false, false
 	if o.File != "" && o.Line > 0 {
 		abs := e.Abs(o.File)
 		hits, _, err := search.FindCalleesInRange(abs, o.Line, o.Line, e.Root)
@@ -558,7 +570,14 @@ func (e *Engine) Targets(ctx context.Context, o TargetsOptions) (TargetsResult, 
 				}
 			}
 		}
-		res.Table = namedReceiver(abs, o.Line, picked.Receiver, picked.Name)
+		subscript = picked.Subscript
+		if !o.anyTable {
+			res.Table = namedReceiver(abs, o.Line, picked.Receiver, picked.Name)
+		}
+		rowOf = strings.Contains(picked.Receiver, "[")
+	}
+	if o.table != "" && !o.anyTable {
+		res.Table, rowOf = o.table, true
 	}
 	if !reIdent.MatchString(res.Member) {
 		return res, errors.New("pass a member name, or FILE:LINE of a call through a member")
@@ -592,7 +611,7 @@ func (e *Engine) Targets(ctx context.Context, o TargetsOptions) (TargetsResult, 
 
 	reAssigned := regexp.MustCompile(`(?:\.|->)\s*` + regexp.QuoteMeta(res.Member) +
 		`\s*=\s*(?:\([^()]*\)\s*)?&?\s*([A-Za-z_]\w*)\s*(?:[,;}]|$)`)
-	reOwnerExpr := regexp.MustCompile(`([A-Za-z_][\w]*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*)\s*(?:->|\.)\s*` + regexp.QuoteMeta(res.Member) + `\s*=`)
+	reOwnerExpr := regexp.MustCompile(`([A-Za-z_]\w*` + subsPat + `(?:\s*(?:->|\.)\s*[A-Za-z_]\w*` + subsPat + `)*)\s*(?:->|\.)\s*` + regexp.QuoteMeta(res.Member) + `\s*=`)
 
 	typed := map[string]*Target{}
 	untyped := map[string]*Target{}
@@ -671,7 +690,11 @@ func (e *Engine) Targets(ctx context.Context, o TargetsOptions) (TargetsResult, 
 		res.Truncated = res.Truncated || capped
 		for _, pt := range pos {
 			if res.Table != "" {
-				if _, name := e.tableDecl(e.Abs(pt.at.File), pt.decl); name != res.Table {
+				name := pt.table
+				if name == "" {
+					_, name = e.tableDecl(e.Abs(pt.at.File), pt.decl)
+				}
+				if name != res.Table {
 					res.OtherTables++
 					continue
 				}
@@ -688,6 +711,45 @@ func (e *Engine) Targets(ctx context.Context, o TargetsOptions) (TargetsResult, 
 				t.ByPosition = append(t.ByPosition, pt.at)
 			}
 		}
+	}
+	// 配列のメンバー（`PARSE_FN tbl[4];`）は、要素への代入と `.tbl = { f, g }` を見る
+	if subscript || len(typed) == 0 && len(untyped) == 0 {
+		stores, cut, err := e.arrayStores(ctx, res.Member, scope, true)
+		if err != nil {
+			return res, err
+		}
+		res.Truncated = res.Truncated || cut
+		for _, st := range stores {
+			owner := e.arrayOwner(st.site, res.Member, declOwner)
+			bucket, order := typed, &typedOrder
+			switch {
+			case owner == "":
+				bucket, order = untyped, &untypedOrder
+			case res.Struct != "" && owner != res.Struct:
+				res.OtherTypes++
+				continue
+			}
+			key := st.fn + "\x00" + owner
+			t := bucket[key]
+			if t == nil {
+				t = &Target{Func: st.fn, Struct: owner}
+				bucket[key] = t
+				*order = append(*order, key)
+			}
+			if t.ParamOf == "" && !st.site.Table && st.site.Func != "" && isParamOf(st.site, st.fn) {
+				t.ParamOf = st.site.Func
+			}
+			t.Places++
+			if len(t.At) < 3 {
+				t.At = append(t.At, SetAt{File: st.at.File, Line: st.at.Line})
+			}
+		}
+	}
+	// 受け手 `cur[i]` は、表そのものではなく表を指すポインタかもしれない。その名前の表に
+	// 何も無ければ、型だけで引き直す
+	if res.Table != "" && rowOf && len(typed) == 0 && len(untyped) == 0 {
+		o.anyTable = true
+		return e.Targets(ctx, o)
 	}
 	res.Targets = collect(typed, typedOrder)
 	res.Untyped = collect(untyped, untypedOrder)

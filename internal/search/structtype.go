@@ -366,6 +366,10 @@ func resolveStruct(syms SymbolsByKind, typ string) (string, bool) {
 var typeQualifiers = map[string]bool{"const": true, "volatile": true, "static": true, "register": true, "extern": true}
 
 func normalizeType(t string) string {
+	// 配列の変数の型を、ctags は `const OPS[]` と書く。要素の型で見る
+	if i := strings.IndexByte(t, '['); i > 0 && !strings.Contains(t, "(") {
+		t = t[:i]
+	}
 	t = strings.ReplaceAll(t, "*", " ")
 	words := strings.Fields(t)
 	out := words[:0]

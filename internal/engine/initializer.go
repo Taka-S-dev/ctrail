@@ -16,6 +16,8 @@ type posTarget struct {
 	fn   string
 	at   Loc
 	decl int // 表の宣言の行
+	// table は型の定義と一緒に宣言した表の名前（宣言の行からは読めない）
+	table string
 }
 
 const (
@@ -60,24 +62,38 @@ func (e *Engine) positionalTargets(ctx context.Context, owner, member, scope str
 		if err != nil {
 			continue
 		}
-		for _, row := range initializerRows(lines, m.Line) {
-			if idx >= len(row) {
-				continue
+		out = append(out, e.rowTargets(m.File, lines, m.Line, idx, member, "")...)
+	}
+	// 型の定義と一緒に宣言した表（`static const struct { ... } tbl[] = {`）
+	if name, file, line := e.inlineTable(owner); name != "" && (scope == "" || exactFile(scope, e.Root) || strings.HasPrefix(e.Rel(file), strings.TrimSuffix(e.Rel(scope), "/")+"/")) {
+		ord, amb := search.StructMembersInOrder(e.Root, owner, file)
+		if idx := memberIndex(ord, member); idx >= 0 && !amb {
+			if lines, err := e.tableLines(file); err == nil {
+				out = append(out, e.rowTargets(file, lines, line, idx, member, name)...)
 			}
-			v := row[idx]
-			fn := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reCast.ReplaceAllString(v.text, "")), "&"))
-			if !reIdent.MatchString(fn) || fn == "NULL" || fn == "nullptr" {
-				continue
-			}
-			at := Loc{File: e.Rel(m.File), Line: v.line}
-			// 表の中で取り込んだ並びのヘッダーから来た要素は、ヘッダーの行を指す
-			if hl, ok := e.xmacroAt(m.File, v.line, fn); ok {
-				at = hl
-			}
-			out = append(out, posTarget{fn: fn, at: at, decl: m.Line})
 		}
 	}
 	return out, found.Truncated
+}
+
+// rowTargets は decl 行から始まる表の各並びの、member（idx 番目）に入っている関数を返す。
+func (e *Engine) rowTargets(absFile string, lines []string, decl, idx int, member, table string) []posTarget {
+	var out []posTarget
+	for _, row := range e.tableRows(lines, decl) {
+		v, ok := rowValue(row, idx, member)
+		if !ok {
+			continue
+		}
+		for _, f := range e.elemFuncs(v) {
+			at := Loc{File: e.Rel(absFile), Line: f.line}
+			// 表の中で取り込んだ並びのヘッダーから来た要素は、ヘッダーの行を指す
+			if hl, ok := e.xmacroAt(absFile, f.line, f.text); ok {
+				at = hl
+			}
+			out = append(out, posTarget{fn: f.text, at: at, decl: decl, table: table})
+		}
+	}
+	return out
 }
 
 // memberIndex は order の中で member が何番目かを返す（無ければ -1）。

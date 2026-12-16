@@ -255,6 +255,8 @@ type CalleeHit struct {
 	// Receiver はメンバの持ち主の式（`s->method`）。何が入るかを追う起点。
 	// 呼び出しの戻り値など名前で追えない形のときは空
 	Receiver string `json:"receiver,omitempty"`
+	// Subscript は配列の要素を呼ぶ形（`tbl[i](x)`、`p->tbl[i](x)`）。行き先は配列の中身
+	Subscript bool `json:"subscript,omitempty"`
 }
 
 // _calleeKindLookupMax は種別を照会する候補数の上限（1 件につき tags を 1 回引く）。
@@ -388,6 +390,18 @@ func scanCalleesIn(lines, code []string, firstLine, lastLine int) []CalleeHit {
 			}
 			seen[key] = true
 			result = append(result, hit)
+		}
+		for _, c := range exprCallsIn(l) {
+			key := c.name
+			if c.member {
+				key = "->" + c.receiver + "." + c.name
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			result = append(result, CalleeHit{Name: c.name, CallLine: ln, Text: callSiteText(lines, ln),
+				Indirect: c.member, Receiver: c.receiver, Subscript: c.subscript})
 		}
 	}
 	return result
