@@ -79,12 +79,13 @@ func (e *Engine) positionalTargets(ctx context.Context, owner, member, scope str
 // rowTargets は decl 行から始まる表の各並びの、member（idx 番目）に入っている関数を返す。
 func (e *Engine) rowTargets(absFile string, lines []string, decl, idx int, member, table string) []posTarget {
 	var out []posTarget
-	for _, row := range e.tableRows(lines, decl) {
+	budget := macroRowBytes
+	for _, row := range e.tableRows(lines, decl, &budget) {
 		v, ok := rowValue(row, idx, member)
 		if !ok {
 			continue
 		}
-		for _, f := range e.elemFuncs(v) {
+		for _, f := range e.elemFuncs(v, &budget) {
 			at := Loc{File: e.Rel(absFile), Line: f.line}
 			// 表の中で取り込んだ並びのヘッダーから来た要素は、ヘッダーの行を指す
 			if hl, ok := e.xmacroAt(absFile, f.line, f.text); ok {

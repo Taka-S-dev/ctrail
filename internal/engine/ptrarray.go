@@ -83,7 +83,10 @@ func initText(ts []initTok) string {
 
 // tableRows は initializerRows に、要素をマクロで書いた表を足したもの。マクロの中の
 // 指示付きの要素（`{ .parse = f }`）は、字面の検索では見つからないので、その並びも返す。
-func (e *Engine) tableRows(lines []string, start int) [][]initElem {
+//
+// budget は展開してよい残りのバイト数で、並びの要素を読む elemFuncs にも同じものを渡す
+// （要素ごとに数え直すと、行の多い表では合計が膨らむ）。
+func (e *Engine) tableRows(lines []string, start int, budget *int) [][]initElem {
 	toks, ok := initializerTokens(lines, start)
 	if !ok {
 		return nil
@@ -102,9 +105,8 @@ func (e *Engine) tableRows(lines []string, start int) [][]initElem {
 	var rows [][]initElem
 	var flat [][]initTok
 	nested := false
-	budget := macroRowBytes
 	for _, el := range top {
-		for _, x := range e.expandElems([][]initTok{el}, macroRowDepth, &budget) {
+		for _, x := range e.expandElems([][]initTok{el}, macroRowDepth, budget) {
 			if len(x) > 1 && x[0].ch == '{' && x[len(x)-1].ch == '}' {
 				nested = true
 				row := toElems(splitElems(x[1 : len(x)-1]))
@@ -145,13 +147,12 @@ func rowValue(row []initElem, idx int, member string) (initElem, bool) {
 
 // elemFuncs は要素 1 つに書かれた関数の名前を返す。`(cast)&f` は f、波括弧で囲んだ並び
 // （配列のメンバー `{ f, g }`）はその中身。
-func (e *Engine) elemFuncs(el initElem) []initElem {
+func (e *Engine) elemFuncs(el initElem, budget *int) []initElem {
 	toks := make([]initTok, len(el.text))
 	for i := 0; i < len(el.text); i++ {
 		toks[i] = initTok{el.text[i], el.line}
 	}
-	budget := macroRowBytes
-	return e.tokFuncs([][]initTok{toks}, macroRowDepth, 0, &budget)
+	return e.tokFuncs([][]initTok{toks}, macroRowDepth, 0, budget)
 }
 
 var reElemDesig = regexp.MustCompile(`^(?:\[[^\]]*\]\s*)+=\s*`)

@@ -79,7 +79,8 @@ func (e *Engine) tableSlot(absFile string, declLine, callLine int, fn string) (S
 		return Slot{Struct: e.memberHolder(owner, m[1]), Member: m[1]}, true
 	}
 	order, _ := search.StructMembersInOrder(e.Root, owner, absFile)
-	for _, row := range e.tableRows(lines, declLine) {
+	budget := macroRowBytes
+	for _, row := range e.tableRows(lines, declLine, &budget) {
 		if hasDesignator(row) {
 			for _, el := range row {
 				if m := reDesig.FindStringSubmatch(el.text); m != nil && el.line == callLine {
@@ -92,7 +93,7 @@ func (e *Engine) tableSlot(absFile string, declLine, callLine int, fn string) (S
 			if el.line != callLine || i >= len(order) {
 				continue
 			}
-			for _, f := range e.elemFuncs(el) {
+			for _, f := range e.elemFuncs(el, &budget) {
 				if f.text == fn {
 					return Slot{Struct: owner, Member: order[i].Name}, true
 				}
