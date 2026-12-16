@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -21,8 +22,24 @@ import (
 	"github.com/Taka-S-dev/ctrail/internal/search"
 )
 
-// Version は `ctrail version` が出す版。ビルド時に -ldflags で上書きできる。
-var Version = "0.1.0"
+// Version は `ctrail version` が出す版。配布物はビルド時に -ldflags で入れる。入っていなければ
+// Go がビルドに残した版を使う（`go install ...@v0.1.0` ならその版、リポジトリからのビルド
+// なら、直前のタグの次の版に日時とコミットを付けたもの）。
+var Version = ""
+
+func init() {
+	if Version == "" {
+		info, _ := debug.ReadBuildInfo()
+		Version = buildVersion(info)
+	}
+}
+
+func buildVersion(info *debug.BuildInfo) string {
+	if info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "dev"
+	}
+	return strings.TrimPrefix(info.Main.Version, "v")
+}
 
 // MCPServe は `ctrail mcp` の本体。循環 import を避けるため main から渡す。
 var MCPServe func(ctx context.Context, root string) error
