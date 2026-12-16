@@ -393,8 +393,109 @@ func DecodeText(b []byte) string { return string(toUTF8(b)) }
 
 // toUTF8 はバイト列のエンコーディングを判定して UTF-8 に変換する。
 // 対応: UTF-8 BOM, UTF-16 LE/BE BOM, Shift-JIS, EUC-JP。
+// UTF-8 の行が混ざる Shift-JIS / EUC-JP のファイルは行ごとに読む。
 func toUTF8(b []byte) []byte {
-	switch DetectEncoding(b) {
+	enc := DetectEncoding(b)
+	if enc == EncSJIS || enc == EncEUCJP || enc == EncUnknown {
+		if out, ok := mixedToUTF8(b); ok {
+			return out
+		}
+	}
+	return decodeAs(b, enc)
+}
+
+// mixedToUTF8 は UTF-8 の行とそうでない行が混ざったバイト列を、行ごとに読んで UTF-8 にする。
+// UTF-8 と言い切れる行が無ければ false（全体を 1 つの符号化で読む）。
+// Shift-JIS と EUC-JP の 2 バイト目に改行は現れないので、先に行で切ってよい。
+func mixedToUTF8(b []byte) ([]byte, bool) {
+	lines := bytes.SplitAfter(b, []byte{'\n'})
+	kinds := make([]lineKind, len(lines))
+	var utf, legacy int
+	for i, l := range lines {
+		kinds[i] = classifyLine(l)
+		switch kinds[i] {
+		case lineUTF8:
+			utf++
+		case lineLegacy:
+			legacy++
+		}
+	}
+	if utf == 0 {
+		return nil, false
+	}
+	isLegacy := func(k lineKind) bool {
+		return k == lineLegacy || k == lineEither && legacy > utf
+	}
+	// Shift-JIS か EUC-JP かは、UTF-8 の行を除いた残りだけで決める
+	var rest []byte
+	for i, l := range lines {
+		if isLegacy(kinds[i]) {
+			rest = append(rest, l...)
+		}
+	}
+	enc := DetectEncoding(rest)
+	out := make([]byte, 0, len(b)+len(b)/2)
+	for i, l := range lines {
+		if isLegacy(kinds[i]) {
+			l = decodeAs(l, enc)
+		}
+		out = append(out, l...)
+	}
+	return out, true
+}
+
+type lineKind int
+
+const (
+	lineASCII  lineKind = iota
+	lineUTF8            // UTF-8 と言い切れる
+	lineLegacy          // UTF-8 としては読めない
+	lineEither          // UTF-8 としても読めるが、半角カナなどの並びかもしれない
+)
+
+// classifyLine は 1 行が UTF-8 かを見る。証拠にするのは 3 バイト以上の文字だけ: 2 バイトの
+// 文字は Shift-JIS の半角カナや EUC-JP の漢字の並びと区別できない。途中で切れた文字が
+// あっても、読めた文字のほうが多ければ UTF-8 とする。ただし Shift-JIS か EUC-JP として
+// きれいに読める行はそちら: Shift-JIS の「宣言」は UTF-8 の 1 文字と余りにも見える。
+func classifyLine(line []byte) lineKind {
+	l := line
+	var long, short, bad int // それぞれのバイト数
+	for len(l) > 0 {
+		r, n := utf8.DecodeRune(l)
+		switch {
+		case r == utf8.RuneError && n == 1:
+			bad++
+		case n >= 3:
+			long += n
+		case n == 2:
+			short += n
+		}
+		l = l[n:]
+	}
+	switch {
+	case long > bad && (bad == 0 || !readsAsLegacy(line)):
+		return lineUTF8
+	case bad > 0:
+		return lineLegacy
+	case short > 0:
+		return lineEither
+	}
+	return lineASCII
+}
+
+// readsAsLegacy は b が Shift-JIS か EUC-JP として置換文字なしに読めるか。
+func readsAsLegacy(b []byte) bool {
+	for _, enc := range []Encoding{EncSJIS, EncEUCJP} {
+		if bad, _ := countReplacementRunes(decodeAs(b, enc)); bad == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeAs は enc で書かれたバイト列を UTF-8 にする。読めなければそのまま返す。
+func decodeAs(b []byte, enc Encoding) []byte {
+	switch enc {
 	case EncUTF8BOM:
 		return b[3:]
 	case EncUTF16LE:
