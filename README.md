@@ -81,6 +81,7 @@ ctrail impact hand_state
 | `symbols FILE` | the functions in a file with their line ranges, then its structs, typedefs, macros, globals and prototypes |
 | `read FILE[:START[-END]]` | lines of a file, decoded (Shift-JIS, EUC-JP, UTF-16; a file that mixes them with UTF-8 is read line by line) |
 | `logsite "TEXT"` | from a pasted log line, error message or format string to the source lines that print it, best first; Japanese messages and Shift-JIS / EUC-JP sources work too. A level written in the line (`ERROR:`) ranks the sites that print at that level above those that print at another (a `FATAL` exit of a tool); `--group dir\|file\|func` counts the places per folder, file or function when many print the same text |
+| `message NAME` | from a message ID or an error constant to its value, its text in the resource and language files (`.rc`, `.mc`, `.resx`, `.properties`, `.json`, `.po`, ...; with the language when the file says it), the text reached through a table row such as `{ ERR_X, MSG_Y }`, and the lines that pass, set, return or compare it |
 | `stack [TEXT]` | from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg / Visual Studio, addr2line, or plain names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next: directly, through a wrapper macro (also two levels deep, such as an error-report macro), a function pointer (including one passed by name, as to `INDIRECT_CALL_2` or a hook's callback argument, or registered at run time through a function that stores its argument in a member), or one or two functions missing from the stack (probably inlined); the links it cannot connect are listed at the end, and `next:` names the frame to read first (past an error-report function entered through a macro) |
 | `ifdef FILE:LINE` | the `#if` blocks around a line (an `#else` shows the condition it is taken under); in a Kbuild tree also the Makefile lines that decide whether the whole file is built; with a build profile, whether each one is on, off or not decided |
 | `states VAR` | a state variable as a transition table, including states set through `WRITE_ONCE` or a macro that assigns its argument (`--type T` for one struct's member) |
@@ -323,6 +324,8 @@ as a tool error, not as an empty answer.
   A row whose definition sits under `#if` shows the condition, and says "compiled out" when
   it is `#if 0`, a flag set nowhere in the tree (`#ifdef NOT_USED`), or off in the profile.
 - `hooks` sees only what is in the tree: a plugin that sets a hook from outside is not seen.
+- `message` reads the text next to a name as it is written; a text picked at run time, or an ID
+  computed from a base, is not found. IDs listed under "after a check" are only near in the source.
 - `logsite` matches the fixed parts of a log text against the format strings in the source;
   it does not run the program. When many places print the same text, it says so and asks
   for more of the log.

@@ -87,6 +87,7 @@ var toolRules = map[string]map[string]argRule{
 	"context":     {"words": {maxItems: 5}},
 	"stack":       {"order": oneOf("inner", "outer")},
 	"logsite":     {"limit": rng(1, 50, 10), "group": oneOf("dir", "file", "func")},
+	"message":     {"limit": rng(1, 0, 100)},
 	"members":     {"abi": oneOf("lp64", "ilp32", "llp64")},
 	"includes":    {"depth": rng(1, 6, 1)},
 	"includers":   {"depth": rng(0, 30, nil)},

@@ -8,6 +8,7 @@ prints every flag of one command with an example.
 | Question | Command |
 |---|---|
 | Which line printed this log / error text? | `logsite "TEXT"` — paste the line as it is, before any grep; `--group dir` when many places print it |
+| What does this message ID / error constant say on screen, and where is it raised? | `message NAME` — value, text in the resource and language files, table rows that pair it with another ID, and the lines that pass, set, return or compare it |
 | A crash came with a backtrace / oops | `stack` with the trace on stdin (or as one argument) — each frame's definition and whether each frame calls the next |
 | Everything needed to read `F` | `context F` — signature and comment, the body (long ones keep the key lines across the whole function: critical sections, locks, WAL and journal calls, error sites, gotos, returns and the interesting calls, and count and name the skipped ranges), the calls worth following ranked most interesting first, where its pointer calls go, its callers with their conditions, the structs in its signature |
 | The report names several functions | `context A B C` (up to 5 names) — each one, led by the call paths linking them (one call instead of several `context` and `path`) |

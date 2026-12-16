@@ -35,6 +35,7 @@ flag of a command.
 | Question | Command |
 |---|---|
 | Which line printed this log text? | `logsite "PASTED LINE"` (before any grep) |
+| What does this message ID / error constant say, and who raises it? | `message NAME` |
 | A backtrace / oops | `stack` with the trace on stdin |
 | Read one function / several | `context F` / `context A B C`; just the code: `body F` |
 | Where is it defined? What is `x` here? | `def F` (`--info`); `def x --at FILE:LINE` |

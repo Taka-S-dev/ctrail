@@ -86,6 +86,13 @@ where the text does not show, or a stack from another build. Frames marked `?` i
 left out of the links. `next:` names the frame to read first, past an error-report function
 entered through a macro (`ereport` -> `errfinish`).
 
+## `message`
+
+`text:` rows come from resource and language files. `text reached through a table row` pairs the
+name with what is in the same `{ }`. `text IDs on the lines after a check` are only near in the
+source: read the lines before saying one leads to the other. `matched by the number` may belong to
+another header's numbering.
+
 ## `logsite`
 
 `matched whole format` is a full match; `matched N/M format chars` is partial (the message

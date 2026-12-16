@@ -938,6 +938,28 @@ func cmdValue(ctx context.Context, c *call) error {
 	return c.emit(r, func() string { return render.Values(r) })
 }
 
+func cmdMessage(ctx context.Context, c *call) error {
+	o := engine.MessageOptions{}
+	c.fs.StringVar(&o.Dir, "dir", "", "only files under this directory")
+	c.fs.IntVar(&o.Limit, "limit", 100, "most uses to list")
+	if err := c.parse(); err != nil {
+		return err
+	}
+	if err := c.need(1, "message NAME [--dir D] [--limit N]"); err != nil {
+		return err
+	}
+	e, err := c.engine()
+	if err != nil {
+		return err
+	}
+	o.Name, o.Dir = c.pos[0], c.localPath(o.Dir)
+	r, err := e.Message(ctx, o)
+	if err != nil {
+		return err
+	}
+	return c.emit(r, func() string { return render.Message(r) })
+}
+
 func cmdContext(ctx context.Context, c *call) error {
 	if err := c.parse(); err != nil {
 		return err

@@ -432,6 +432,13 @@ type logsiteIn struct {
 	JSONOpt
 }
 
+type messageIn struct {
+	Name  string `json:"name" jsonschema:"the name of a message ID or error constant"`
+	Dir   string `json:"dir,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+	JSONOpt
+}
+
 type unusedIn struct {
 	Scope  string `json:"scope,omitempty" jsonschema:"a directory or file (default: the whole tree)"`
 	Global bool   `json:"global,omitempty" jsonschema:"judge external functions instead (no use anywhere)"`
@@ -880,6 +887,15 @@ func register(s *mcp.Server, e *engine.Engine) {
 				return nil, nil, err
 			}
 			return out(in.JSONOpt, r, func() string { return render.Logsite(r) })
+		})
+
+	addTool(s, reg, &mcp.Tool{Name: "message", Description: "From a message ID or error constant to its value, its text in resource and language files (.rc, .mc, .resx, .properties), and the lines that pass, set, return or compare it."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in messageIn) (*mcp.CallToolResult, any, error) {
+			r, err := e.Message(ctx, engine.MessageOptions{Name: in.Name, Dir: in.Dir, Limit: in.Limit})
+			if err != nil {
+				return nil, nil, err
+			}
+			return outIndexed(e, in.JSONOpt, r, func() string { return render.Message(r) })
 		})
 
 	addTool(s, reg, &mcp.Tool{Name: "stack", Description: "From a pasted backtrace or crash dump (gdb, sanitizers, oops, WinDbg, or names) to each frame's definition, checking each hop against the call graph: direct, through a macro, through a function pointer (also one passed by name or registered at run time), or across 1-2 inlined functions; NOT SEEN means none of these was found. next: names the frame to read first."},

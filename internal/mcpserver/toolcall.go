@@ -24,6 +24,7 @@ var aliases = map[string]map[string]string{
 	"def":       {"word": "words", "name": "words", "names": "words"},
 	"macro":     {"word": "names", "name": "names", "words": "names"},
 	"enum":      {"word": "name"},
+	"message":   {"word": "name"},
 	"unused":    {"dir": "scope"},
 	"cycles":    {"dir": "scope"},
 	"hooks":     {"dir": "scope"},

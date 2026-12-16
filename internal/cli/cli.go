@@ -291,7 +291,7 @@ func (c *call) need(n int, usage string) error {
 var maxPositional = map[string]int{
 	"sym": 1, "search": 1, "refs": 1, "callers": 1, "callees": 1, "path": 2, "impact": 1,
 	"body": 1, "raises": 1, "exits": 1, "symbols": 1, "read": 1, "ifdef": 1, "states": 1,
-	"targets": 2, "includes": 1, "includers": 1, "enum": 1, "value": 1, "locks": 1,
+	"targets": 2, "includes": 1, "includers": 1, "enum": 1, "value": 1, "locks": 1, "message": 1,
 }
 
 type usageError string
@@ -324,7 +324,7 @@ var usesIndex = map[string]bool{
 	"def": true, "refs": true, "callers": true, "callees": true,
 	"path": true, "impact": true, "body": true, "states": true,
 	"members": true, "typeof": true, "targets": true, "macro": true, "expand": true, "context": true,
-	"enum": true, "value": true, "raises": true, "exits": true, "stack": true,
+	"enum": true, "value": true, "raises": true, "exits": true, "stack": true, "message": true,
 }
 
 func init() {
@@ -348,6 +348,7 @@ func init() {
 		{"read", "FILE[:START[-END]]", "read part of a file (SJIS / EUC-JP decoded)", cmdRead},
 		{"stack", "[TEXT|NAME...] [--order inner|outer] [--format loc]", "from a pasted backtrace (gdb, sanitizer, Valgrind, kernel oops, WinDbg/Visual Studio, addr2line, or names; stdin when no TEXT) to each frame's definition, checking that each frame calls the next", cmdStack},
 		{"logsite", "\"TEXT\" [--dir D] [--limit N] [--group dir|file|func] [--format loc]", "from a pasted log line, error message or format string to the source lines that print it", cmdLogsite},
+		{"message", "NAME [--dir D] [--limit N]", "from a message ID or an error constant to its value, its text in the resource and language files (.rc, .mc, .resx, .properties, ...) and the lines that show, set, return or compare it", cmdMessage},
 		{"ifdef", "FILE:LINE", "the #if / #ifdef blocks around a line", cmdIfdef},
 		{"states", "VAR [--dir D] [--glob G] [--type T] [--format dot|mermaid|loc]", "a state variable as a transition table", cmdStates},
 		{"members", "TYPE [--layout [--abi lp64|ilp32|llp64]]", "the members of a struct or union in declaration order (typedefs followed): #if conditions, bit widths, array sizes, nested bodies; --layout estimates offsets", cmdMembers},

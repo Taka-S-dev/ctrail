@@ -32,7 +32,7 @@ var listArgs = map[string]bool{"defines": true, "undefs": true, "level": true, "
 var wordArg = map[string]string{
 	"callers": "word", "callees": "word", "refs": "word", "body": "word", "context": "word",
 	"locks": "word", "raises": "word", "exits": "word", "impact": "word", "def": "words",
-	"macro": "names", "enum": "name", "members": "type", "value": "value", "states": "var",
+	"macro": "names", "enum": "name", "message": "name", "members": "type", "value": "value", "states": "var",
 	"sym": "pattern", "search": "pattern",
 }
 

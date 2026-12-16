@@ -17,7 +17,7 @@ var groups = []struct {
 	title string
 	names []string
 }{
-	{"Start from a symptom", []string{"logsite", "stack"}},
+	{"Start from a symptom", []string{"logsite", "message", "stack"}},
 	{"Find", []string{"def", "sym", "search", "refs"}},
 	{"Calls", []string{"callers", "callees", "path", "impact"}},
 	{"Inside one function", []string{"context", "body", "locks", "raises", "exits"}},
@@ -48,6 +48,7 @@ var examples = map[string]string{
 	"symbols":   "ctrail symbols src/backend/utils/mmgr/mcxt.c",
 	"read":      "ctrail read src/backend/utils/mmgr/mcxt.c:1387-1400",
 	"stack":     "ctrail stack < backtrace.txt",
+	"message":   "ctrail message ERR_LOW_BATTERY",
 	"logsite":   "ctrail logsite 'ERROR:  could not open file \"base/1/1259\": No such file or directory'",
 	"ifdef":     "ctrail ifdef src/include/pg_config_manual.h:120",
 	"states":    "ctrail states state --type SSL_STATEM",
@@ -71,6 +72,7 @@ var examples = map[string]string{
 
 // shorts はコマンドの一覧に出す 1 行の説明（使い方の説明は表の summary）。
 var shorts = map[string]string{
+	"message":   "a message ID or error constant: its text, value and uses",
 	"logsite":   "source lines that print a pasted log line or error message",
 	"stack":     "a pasted backtrace to each frame's definition, hops checked",
 	"def":       "where NAME is defined (gtags -> ctags -> rg)",
