@@ -2,7 +2,7 @@ module github.com/Taka-S-dev/ctrail
 
 go 1.26.0
 
-require golang.org/x/text v0.44.0
+require golang.org/x/text v0.45.0
 
 require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
